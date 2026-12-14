@@ -113,7 +113,7 @@ def _eval_settings(value) -> dict:
     if isinstance(value, str):
         value = value.lower()
         if value == "norm":
-            return {"component": -1}
+            return {"component": -1, "complex_mode": "abs"}
         if value in ("real", "imag", "abs", "arg"):
             return {"complex_mode": value}
         raise ValueError(f"unknown eval '{value}', use norm, real, imag, abs, arg or an int")
@@ -121,7 +121,7 @@ def _eval_settings(value) -> dict:
     if value in (0, 1, 2):
         return {"component": value}
     if value == 3:
-        return {"component": -1}
+        return {"component": -1, "complex_mode": "abs"}
     if value in (5, 6):
         return {"complex_mode": "real" if value == 5 else "imag"}
     raise ValueError(f"unsupported eval {value}")

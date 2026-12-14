@@ -493,6 +493,7 @@ class VectorRenderer(ShapeRenderer):
                     (self._complex_uniforms, False),
                 ],
                 buffer_registry,
+                state=self._complex_settings,
             )
         return out
 

@@ -146,10 +146,9 @@ class ClippingCF(Renderer):
 
         self._buffers = self.data.get_buffers()
         if self.gpu_objects.colormap.autoscale:
-            component = self.gpu_objects.settings.component
             self.gpu_objects.colormap.widen_range(
-                self.data.minval[component + 1],
-                self.data.maxval[component + 1],
+                *self.data.value_range(self.gpu_objects.settings.component,
+                                       self.gpu_objects.complex_settings.mode),
                 timestamp=options.timestamp,
             )
         self.gpu_objects.complex_settings.update(options)
@@ -237,6 +236,7 @@ class ClippingCF(Renderer):
             out += _complex_phase_export_interactions(
                 [(self.gpu_objects.complex_settings.uniform, True)],
                 buffer_registry,
+                state=self.gpu_objects.complex_settings,
             )
         # Toggle the clipping function render pass on/off.
         out.append(gui_interaction(

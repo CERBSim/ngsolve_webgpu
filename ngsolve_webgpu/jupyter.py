@@ -167,6 +167,50 @@ def _region_colors(mesh, colors):
     return [to_rgba8(c) for c in result]
 
 
+def _apply_function_settings(fs, function_data, renderers):
+    """Initial component and complex mode of the function renderers (and their GUI)."""
+    from .cf import ComplexSettings
+
+    if function_data.num_components > 1:
+        if not -1 <= fs.component < function_data.num_components:
+            raise ValueError(f"component {fs.component} out of range for a "
+                             f"{function_data.num_components} component function (-1: norm)")
+        function_data.component_param.default = fs.component
+        for r in renderers:
+            if hasattr(r, "set_component") and getattr(r, "data", None) is function_data:
+                r.set_component(fs.component)
+    if not function_data.is_complex:
+        return
+    modes = {
+        "real": (ComplexSettings.PHASE_ROTATE, fs.phase),
+        "imag": (ComplexSettings.PHASE_ROTATE, -np.pi / 2),
+        "abs": (ComplexSettings.ABS, 0.0),
+        "arg": (ComplexSettings.ARG, 0.0),
+    }
+    if fs.complex_mode not in modes:
+        raise ValueError(f"unknown complex mode '{fs.complex_mode}', use {', '.join(modes)}")
+    mode, phase = modes[fs.complex_mode]
+    if fs.animate:
+        mode = ComplexSettings.PHASE_ROTATE
+    for r in renderers:
+        cs = (getattr(getattr(r, "gpu_objects", None), "complex_settings", None)
+              or getattr(r, "_complex_settings", None))
+        if cs is None:
+            continue
+        cs.mode, cs.phase = mode, phase
+        cs.animate, cs.speed = fs.animate, fs.speed
+
+
+def _self_deformation(obj, mesh_data):
+    """``deformation=True``: deform by the drawn vector field (webgui)."""
+    dim = mesh_data.ngs_mesh.dim
+    if isinstance(obj, ngs.CoefficientFunction) and not obj.is_complex and obj.dim == dim:
+        return obj
+    warnings.warn(f"Draw: deformation=True needs a real {dim}-component function, ignored",
+                  stacklevel=3)
+    return None
+
+
 def Draw(
     obj: ngs.GridFunction | ngs.CoefficientFunction | ngs.Mesh | ngocc.OCCGeometry | ngocc.TopoDS_Shape | list[Renderer] | Renderer,
     mesh: ngs.Mesh | None = None,
@@ -288,9 +332,17 @@ def Draw(
                                                   n_lines=n_lines, thickness=display.isoline_thickness,
                                                   show_field=True, colormap=colormap)
             render_objects.append(clipping_cf)
+        _apply_function_settings(settings.function, function_data, render_objects)
+        if display.vectors and display.vectors_offset:
+            warnings.warn("Draw: vectors offset is not supported and ignored", stacklevel=2)
 
-    if deformation:
+    if deformation is True:
+        deformation = _self_deformation(obj, mesh_data)
+    if deformation is not None and deformation is not False:
+        if deformation.dim < 3:
+            deformation = ngs.CF((deformation, *[0.0] * (3 - deformation.dim)))
         mesh_data.deformation_data = FunctionData(mesh_data, deformation, order=min(order, 3))
+        mesh_data.deformation_scale = settings.function.deformation_scale
 
     if display.subdivision is not None:
         mesh_data.subdivision = display.subdivision

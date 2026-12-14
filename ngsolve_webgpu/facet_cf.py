@@ -376,5 +376,6 @@ class FacetCFRenderer3D(MeshElements3d):
             out += _complex_phase_export_interactions(
                 [(self.gpu_objects.complex_settings.uniform, True)],
                 buffer_registry,
+                state=self.gpu_objects.complex_settings,
             )
         return out
