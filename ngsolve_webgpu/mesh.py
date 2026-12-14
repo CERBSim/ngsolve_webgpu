@@ -1293,6 +1293,7 @@ class MeshSegments(Renderer):
         if len(segs) == 0:
             self.n_instances = 0
             self._buffers = {}
+            self.active = False  # nothing to draw, no pipeline
             return
 
         # build segment endpoint coordinates

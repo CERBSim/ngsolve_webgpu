@@ -14,6 +14,7 @@ from webgpu.light import Light
 from webgpu.utils import init_device_sync, max_bounding_box
 from webgpu.view_settings import CameraSettings
 import netgen.occ as ngocc
+import netgen.meshing as ngmeshing
 
 from .cf import FunctionData
 from .mesh import MeshData, MeshElements2d, MeshSegments, MeshWireframe2d
@@ -115,8 +116,9 @@ waitTillPyodideReady();
 
 def _manifold_dim(mesh):
     if isinstance(mesh, ngs.Region):
-        return mesh.mesh.dim - int(mesh.VB())
-    return mesh.dim
+        return _manifold_dim(mesh.mesh) - int(mesh.VB())
+    # surface mesh in 3D: no volume elements
+    return 2 if mesh.dim == 3 and mesh.ne == 0 else mesh.dim
 
 
 def _region_selection(regions):
@@ -246,6 +248,10 @@ def _build(obj, mesh, order, deformation, contact, kwargs, stacklevel=3):
     colormap = Colormap()
     settings.colormap.apply(colormap)
     display = settings.display
+    if isinstance(obj, ngmeshing.Mesh):
+        obj = ngs.Mesh(obj)
+    if isinstance(mesh, ngmeshing.Mesh):
+        mesh = ngs.Mesh(mesh)
     draw_mesh = isinstance(obj, ngs.Mesh | ngs.Region | list)
     if draw_mesh:
         mesh = obj

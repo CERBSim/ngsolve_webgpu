@@ -438,3 +438,18 @@ def test_objects(webgpu_env, square):
     ]
     scene = _draw(webgpu_env, square, objects=objects, settings={"Objects": {"diag": False}})
     webgpu_env.assert_matches_baseline(scene, "objects.png")
+
+
+def test_surface_mesh_export(webgpu_env):
+    """Surface meshes in 3D (no volume elements, no segments) draw and export as 2D manifolds;
+    netgen meshes are accepted."""
+    import ngsolve as ngs
+    from netgen.csg import CSGeometry, Pnt, Sphere
+    from netgen.meshing import MeshingStep
+    from webgpu.export.capture import capture_scene
+
+    geo = CSGeometry()
+    geo.Add(Sphere(Pnt(0, 0, 0), 1))
+    ngmesh = geo.GenerateMesh(maxh=0.5, perfstepsend=MeshingStep.MESHSURFACE)
+    capture_scene(_draw(webgpu_env, ngmesh))
+    capture_scene(_draw(webgpu_env, ngs.x, ngs.Mesh(ngmesh)))

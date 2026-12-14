@@ -161,7 +161,7 @@ def from_webgui_settings(settings: dict) -> dict:
             for k in sorted(unknown):
                 _ignored(f"Clipping.{k}")
             out.setdefault("clipping", {}).update(_webgui_clipping(value))
-        elif key == "Objects":
+        elif key in ("Objects", "objects"):  # lower case in the BiotSavart tutorial
             for name, visible in value.items():
                 if name in _WEBGUI_OBJECTS:
                     _set(out, *_WEBGUI_OBJECTS[name], bool(visible))
