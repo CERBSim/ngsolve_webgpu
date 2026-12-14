@@ -93,3 +93,12 @@ def test_single_gridfunction_not_animated(webgpu_env, square):
     gf.Set(ngs.x)
     scene = _draw(webgpu_env, gf, square)
     assert not any(isinstance(o, MultidimAnimation) for o in scene.render_objects)
+
+
+def test_multidim_z_deformation(webgpu_env, square):
+    import ngsolve as ngs
+
+    gf = _multidim(square, 3, lambda k: ngs.x * k)
+    scene = _draw(webgpu_env, gf, square)
+    entries = scene.render_objects[-1].entries
+    assert len(entries) == 2 and entries[1][1] is gf  # z-lift follows the frames

@@ -1111,6 +1111,32 @@ class BaseMeshElements2d(Renderer):
     def get_shader_code(self):
         return read_shader_file("ngsolve/mesh/render.wgsl")
 
+    def get_export_interactions(self, options, buffer_registry):
+        out = list(super().get_export_interactions(options, buffer_registry))
+        mesh_data = getattr(self.data, "mesh_data", self.data)
+        out += _deformation_scale_interactions(mesh_data, buffer_registry)
+        return out
+
+
+def _deformation_scale_interactions(mesh_data, buffer_registry):
+    """Slider for the deformation scale uniform shared by all views of *mesh_data*."""
+    from webgpu.export.gui import Slider, Target, Write, gui_interaction
+
+    buf = getattr(mesh_data, "_scale_buffer", None)
+    if mesh_data.deformation_data is None or buf is None:
+        return []
+    try:
+        buf_id = buffer_registry.get_id(buf)
+    except KeyError:
+        return []
+    value = float(mesh_data.deformation_scale)
+    vmax = getattr(mesh_data, "deformation_scale_max", None) or max(2 * value, 1.0)
+    return [gui_interaction(
+        "Deformation",
+        [Slider("scale", "Scale", default=value, min=0.0, max=float(vmax), step=vmax / 1000)],
+        [Write([Target(buf_id, 0, "f32")], expr="scale", trigger="scale")],
+    )]
+
 
 class MeshElements2d(BaseMeshElements2d):
     fragment_entry_point = "fragment2dElement"

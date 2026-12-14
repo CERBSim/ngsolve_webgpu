@@ -205,14 +205,30 @@ def _apply_function_settings(fs, function_data, renderers):
         cs.animate, cs.speed = fs.animate, fs.speed
 
 
+def _z_deformable(obj, mesh_data):
+    """Real scalar field on a 2D mesh: can be lifted in z (webgui z-deformation)."""
+    return (isinstance(obj, ngs.CoefficientFunction) and not obj.is_complex and obj.dim == 1
+            and mesh_data.ngs_mesh.dim == 2)
+
+
 def _self_deformation(obj, mesh_data):
-    """``deformation=True``: deform by the drawn vector field (webgui)."""
+    """``deformation=True``: deform by the drawn vector field, or lift a scalar field
+    on a 2D mesh in z (webgui)."""
     dim = mesh_data.ngs_mesh.dim
+    if _z_deformable(obj, mesh_data):
+        return ngs.CF((0, 0, obj))
     if isinstance(obj, ngs.CoefficientFunction) and not obj.is_complex and obj.dim == dim:
         return obj
     warnings.warn(f"Draw: deformation=True needs a real {dim}-component function, ignored",
                   stacklevel=3)
     return None
+
+
+def _vertex_range(cf, mesh):
+    """(min, max) of a scalar CoefficientFunction at the mesh vertices."""
+    pts = mesh.ngmesh.Coordinates()
+    vals = np.asarray(cf(mesh(pts[:, 0], pts[:, 1]))).ravel()
+    return float(vals.min()), float(vals.max())
 
 
 def _build(obj, mesh, order, deformation, contact, kwargs, stacklevel=3):
@@ -288,14 +304,23 @@ def _build(obj, mesh, order, deformation, contact, kwargs, stacklevel=3):
         if display.vectors and display.vectors_offset:
             warnings.warn("Draw: vectors offset is not supported and ignored", stacklevel=stacklevel)
 
+    scale = settings.function.deformation_scale
+    z_lift = mesh is not None and _z_deformable(obj, mesh_data)
+    deformation_gf = deformation
     if deformation is True:
         deformation = _self_deformation(obj, mesh_data)
-    deformation_gf = deformation
+        deformation_gf = obj
+    elif (deformation is None or deformation is False) and z_lift:
+        # available on the deformation slider, flat until requested
+        deformation, deformation_gf, scale = ngs.CF((0, 0, obj)), obj, 0.0
+    else:
+        z_lift = False
     if deformation is not None and deformation is not False:
         if deformation.dim < 3:
             deformation = ngs.CF((deformation, *[0.0] * (3 - deformation.dim)))
         mesh_data.deformation_data = FunctionData(mesh_data, deformation, order=min(order, 3))
-        mesh_data.deformation_scale = settings.function.deformation_scale
+        mesh_data.deformation_scale = scale
+        mesh_data.deformation_scale_max = 2 * settings.function.deformation_scale
 
     if display.subdivision is not None:
         mesh_data.subdivision = display.subdivision
@@ -311,6 +336,9 @@ def _build(obj, mesh, order, deformation, contact, kwargs, stacklevel=3):
         render_objects.append(animation)  # last: frames see what the others evaluate
 
     pmin, pmax = max_bounding_box([o.get_bounding_box() for o in render_objects])
+    if z_lift and scale:
+        lo, hi = _vertex_range(obj, mesh_data.ngs_mesh)
+        pmin[2], pmax[2] = min(pmin[2], scale * lo), max(pmax[2], scale * hi)
     settings.clipping.apply(clipping, 0.5 * (np.asarray(pmin) + np.asarray(pmax)))
     return render_objects, settings, pmin, pmax
 
@@ -510,6 +538,7 @@ def Draw(
     settings.light.apply(light)
 
     scene = NGSolveScene(objs, camera=camera, light=light)
+    scene.bounding_box = (pmin, pmax)
     call = dict(obj=obj, mesh=mesh, order=order, deformation=deformation, contact=contact, **kwargs)
     scene._set_draw(call, settings, (width, height))
     if show:
