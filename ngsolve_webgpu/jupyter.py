@@ -1,14 +1,18 @@
+import inspect
+import os
 import warnings
 
 import numpy as np
 import ngsolve as ngs
 import webgpu.jupyter as wj
-from webgpu import Renderer, Scene
+from webgpu import Renderer, Scene, platform
 from webgpu.camera import Camera
+from webgpu.canvas import Canvas
 from webgpu.clipping import Clipping
 from webgpu.colormap import Colorbar, Colormap
 from webgpu.light import Light
-from webgpu.utils import max_bounding_box
+from webgpu.utils import init_device_sync, max_bounding_box
+from webgpu.view_settings import CameraSettings
 import netgen.occ as ngocc
 
 from .cf import FunctionData
@@ -211,66 +215,15 @@ def _self_deformation(obj, mesh_data):
     return None
 
 
-def Draw(
-    obj: ngs.GridFunction | ngs.CoefficientFunction | ngs.Mesh | ngocc.OCCGeometry | ngocc.TopoDS_Shape | list[Renderer] | Renderer,
-    mesh: ngs.Mesh | None = None,
-    name: str | None = None,
-    width=600,
-    height=600,
-    order: int = 2,
-    deformation=None,
-    contact: ngs.ContactBoundary | None = None,
-    **kwargs,
-):
-    """
-    NGSolve Draw command. Draws a CoefficientFunction or a Mesh with a set of options using the NGSolve webgpu framework.
-
-    Parameters
-    ----------
-
-    obj : ngs.CoefficientFunction | ngs.Mesh | ngs.Region | list
-        The CoefficientFunction, Mesh, Region or list of regions to draw.
-
-    mesh : ngs.Mesh | ngs.Region | list | None
-        The mesh to draw. If obj is a CoefficientFunction, mesh is required. A Region
-        draws the region and its boundaries, a list of regions (or ``VOL``/``BND``)
-        exactly these regions.
-
-    width : int
-        The width of the canvas.
-
-    height : int
-        The height of the canvas.
-
-    order : int
-        The order which is used to render the CoefficientFunction. Default is 2.
-
-    settings : ViewSettings | dict
-        View settings, also the ``settings`` dict of ``ngsolve.webgui.Draw``.
-
-    colors : list | dict
-        Surface region colors when drawing a mesh: a list per face descriptor or a dict
-        region name -> color, rgb(a) in [0, 1] or 0..255.
-
-    The viewing arguments of ``ngsolve.webgui.Draw`` are accepted as well, e.g. ``min``,
-    ``max``, ``autoscale``, ``euler_angles``, ``center``, ``radius``, ``clipping``
-    (``True`` or a dict with ``x, y, z`` normal, ``dist``, ``pnt``/``center``),
-    ``vectors``, ``isolines``, ``subdivision``. See ``ngsolve_webgpu.view_settings``.
-    """
-    if isinstance(obj, Renderer):
-        obj = [obj]
-
-    if isinstance(obj, list) and any(isinstance(o, Renderer) for o in obj):
-        return wj.Draw(obj, width, height)
-
+def _build(obj, mesh, order, deformation, contact, kwargs, stacklevel=3):
+    """Render objects of a ``Draw`` call; returns (render_objects, settings, pmin, pmax)."""
     settings, rest = split_draw_kwargs(kwargs)
     vector_options = rest.pop("vectors", {})
     colors = rest.pop("colors", None)
     contact_options = {k: rest.pop(k) for k in ("thickness", "color") if contact and k in rest}
     if rest:
-        warnings.warn(f"Draw: ignoring unsupported arguments {sorted(rest)}", stacklevel=2)
+        warnings.warn(f"Draw: ignoring unsupported arguments {sorted(rest)}", stacklevel=stacklevel)
 
-    # create gui before calling render
     render_objects = []
     clipping = Clipping()
     colormap = Colormap()
@@ -282,8 +235,7 @@ def Draw(
     if isinstance(obj, ngocc.TopoDS_Shape):
         obj = ngocc.OCCGeometry(obj)
     if isinstance(obj, ngocc.OCCGeometry):
-        render_geo = renderer = GeometryRenderer(obj, clipping=clipping)
-        render_objects.append(render_geo)
+        render_objects.append(GeometryRenderer(obj, clipping=clipping))
 
     if isinstance(obj, ngs.GridFunction):
         mesh = mesh or obj.space.mesh
@@ -334,7 +286,7 @@ def Draw(
             render_objects.append(clipping_cf)
         _apply_function_settings(settings.function, function_data, render_objects)
         if display.vectors and display.vectors_offset:
-            warnings.warn("Draw: vectors offset is not supported and ignored", stacklevel=2)
+            warnings.warn("Draw: vectors offset is not supported and ignored", stacklevel=stacklevel)
 
     if deformation is True:
         deformation = _self_deformation(obj, mesh_data)
@@ -350,28 +302,191 @@ def Draw(
     if contact:
         from .contact import ContactPairs
 
-        contact_renderer = ContactPairs(mesh, contact, **contact_options)
-        render_objects.append(contact_renderer)
+        render_objects.append(ContactPairs(mesh, contact, **contact_options))
 
     pmin, pmax = max_bounding_box([o.get_bounding_box() for o in render_objects])
     settings.clipping.apply(clipping, 0.5 * (np.asarray(pmin) + np.asarray(pmax)))
+    return render_objects, settings, pmin, pmax
+
+
+class NGSolveScene(Scene):
+    """Scene returned by ``Draw``, with the methods of the ``ngsolve.webgui`` scene."""
+
+    def _set_draw(self, call, settings, size):
+        self._draw_call = call  # arguments of Draw, reused by Redraw(**kwargs)
+        self.view_settings = settings
+        self._size = size
+        for ro in self.render_objects:
+            if hasattr(ro, "_scene"):
+                ro._scene = self
+
+    def Draw(self, width=None, height=None):
+        """Show the scene in the notebook (again)."""
+        width, height = width or self._size[0], height or self._size[1]
+        self._size = (width, height)
+        if self.canvas is None or os.environ.get("WEBGPU_EXPORTING"):
+            return wj.Draw(self, width, height)
+        _, id_ = wj._init_html(self, width, height)
+        html_canvas = None
+        while html_canvas is None:
+            html_canvas = platform.js.document.getElementById(f"{id_}canvas")
+        self.reconnect(Canvas(init_device_sync(html_canvas), html_canvas))
+        self.render()
+        return self
+
+    def Redraw(self, *args, **kwargs):
+        """Without arguments update the shown data (e.g. after changing a GridFunction).
+        With arguments draw like ``Draw(*args, **kwargs)`` into this scene, keeping canvas
+        and camera; only keyword arguments change the previous ``Draw`` call."""
+        if not args and not kwargs:
+            self.redraw()
+            return
+        if args:
+            bound = _DRAW_SIGNATURE.bind(*args, **kwargs).arguments
+            call = {k: v for k, v in bound.items() if k != "kwargs"} | bound.get("kwargs", {})
+        else:
+            call = {**self._draw_call, **kwargs}
+        for key in ("name", "show", "width", "height", "filename"):
+            call.pop(key, None)
+        extra = dict(call)
+        objs, settings, pmin, pmax = _build(
+            extra.pop("obj"), extra.pop("mesh", None), extra.pop("order", 2),
+            extra.pop("deformation", None), extra.pop("contact", None), extra)
+        if settings.camera != CameraSettings():
+            settings.camera.apply(self.options.camera, pmin, pmax)
+        settings.light.apply(self.options.light)
+        self.render_objects = objs
+        self.bounding_box = (pmin, pmax)
+        self._set_draw(call, settings, self._size)
+        if self.canvas is not None:
+            self.redraw()
+
+    def _ensure_init(self):
+        """Initialize on a hidden canvas if the scene was never shown (``show=False``)."""
+        if self.canvas is not None:
+            return
+        width, height = (s if isinstance(s, int) else d for s, d in zip(self._size, (800, 600)))
+        el = platform.js.document.createElement("canvas")
+        el.style.cssText = f"position: fixed; left: -100000px; top: 0; width: {width}px; height: {height}px;"
+        platform.js.document.body.appendChild(el)
+        show_gui = self._show_gui_controls
+        self._show_gui_controls = False  # no stray panel for the hidden canvas
+        try:
+            self.init(Canvas(init_device_sync(el), el))
+        finally:
+            self._show_gui_controls = show_gui
+
+    def GenerateHTML(self, filename=None, template=None):
+        """Standalone HTML page of the scene, written to *filename* if given."""
+        if template is not None:
+            warnings.warn("GenerateHTML: template is not supported and ignored", stacklevel=2)
+        self._ensure_init()
+        return self.to_html(filename, title="NGSolve WebGPU")
+
+    def MakeScreenshot(self, filename, width=1200, height=600):
+        """Save a screenshot with the given resolution (format from the file extension)."""
+        self._ensure_init()
+        self.save_screenshot(filename, width, height)
+
+    def DownloadScreenshot(self, filename="image.png"):
+        """Let the browser download a screenshot of the current view."""
+        import base64
+        import tempfile
+        from IPython.display import Javascript, display
+
+        self._ensure_init()
+        suffix = "." + filename.rsplit(".", 1)[-1].lower()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "screenshot" + suffix)
+            self.save_screenshot(path)
+            data = base64.b64encode(open(path, "rb").read()).decode()
+        mime = "image/jpeg" if suffix in (".jpg", ".jpeg") else f"image/{suffix[1:]}"
+        display(Javascript(
+            f"const a = document.createElement('a'); a.href = 'data:{mime};base64,{data}';"
+            f" a.download = {filename!r}; a.click();"
+        ))
+
+
+def Draw(
+    obj: ngs.GridFunction | ngs.CoefficientFunction | ngs.Mesh | ngocc.OCCGeometry | ngocc.TopoDS_Shape | list[Renderer] | Renderer,
+    mesh: ngs.Mesh | None = None,
+    name: str | None = None,
+    width=600,
+    height=600,
+    order: int = 2,
+    deformation=None,
+    contact: ngs.ContactBoundary | None = None,
+    show: bool = True,
+    filename: str | None = None,
+    **kwargs,
+):
+    """
+    NGSolve Draw command. Draws a CoefficientFunction or a Mesh with a set of options using the NGSolve webgpu framework.
+
+    Parameters
+    ----------
+
+    obj : ngs.CoefficientFunction | ngs.Mesh | ngs.Region | list
+        The CoefficientFunction, Mesh, Region or list of regions to draw.
+
+    mesh : ngs.Mesh | ngs.Region | list | None
+        The mesh to draw. If obj is a CoefficientFunction, mesh is required. A Region
+        draws the region and its boundaries, a list of regions (or ``VOL``/``BND``)
+        exactly these regions.
+
+    width : int
+        The width of the canvas.
+
+    height : int
+        The height of the canvas.
+
+    order : int
+        The order which is used to render the CoefficientFunction. Default is 2.
+
+    settings : ViewSettings | dict
+        View settings, also the ``settings`` dict of ``ngsolve.webgui.Draw``.
+
+    colors : list | dict
+        Surface region colors when drawing a mesh: a list per face descriptor or a dict
+        region name -> color, rgb(a) in [0, 1] or 0..255.
+
+    show : bool
+        Display the scene in the notebook, else show it later with ``scene.Draw()``.
+
+    filename : str
+        Also write the scene as standalone HTML page to this file.
+
+    The viewing arguments of ``ngsolve.webgui.Draw`` are accepted as well, e.g. ``min``,
+    ``max``, ``autoscale``, ``euler_angles``, ``center``, ``radius``, ``clipping``
+    (``True`` or a dict with ``x, y, z`` normal, ``dist``, ``pnt``/``center``),
+    ``vectors``, ``isolines``, ``subdivision``. See ``ngsolve_webgpu.view_settings``.
+    """
+    if isinstance(obj, Renderer):
+        obj = [obj]
+
+    if isinstance(obj, list) and any(isinstance(o, Renderer) for o in obj):
+        return wj.Draw(obj, width, height)
+
+    objs, settings, pmin, pmax = _build(obj, mesh, order, deformation, contact, kwargs)
     camera = Camera()
     settings.camera.apply(camera, pmin, pmax)
     light = Light()
     settings.light.apply(light)
 
-    scene = wj.Draw(Scene(render_objects, camera=camera, light=light), width, height)
-    scene.view_settings = settings
-
-    # Give renderers a reference to the scene for animation
-    for ro in render_objects:
-        if hasattr(ro, '_scene'):
-            ro._scene = scene
-
+    scene = NGSolveScene(objs, camera=camera, light=light)
+    call = dict(obj=obj, mesh=mesh, order=order, deformation=deformation, contact=contact, **kwargs)
+    scene._set_draw(call, settings, (width, height))
+    if show:
+        scene.Draw()
+    if filename:
+        scene.GenerateHTML(filename)
     return scene
 
 
-__all__ = ["Draw"]
+_DRAW_SIGNATURE = inspect.signature(Draw)
+
+
+__all__ = ["Draw", "NGSolveScene"]
 
 
 # wj.add_zipped_module_on_export("ngsolve_webgpu")
