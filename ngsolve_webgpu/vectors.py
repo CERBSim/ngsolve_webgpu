@@ -60,7 +60,7 @@ class _VectorPhaseAnimation:
             time.sleep(1 / self._fps)
 
 class VectorRenderer(ShapeRenderer):
-    _vector_gui_label = "Vectors"
+    _vector_gui_label = "Display/Vectors"
 
     def __init__(
         self,
@@ -71,8 +71,10 @@ class VectorRenderer(ShapeRenderer):
         symmetry=None,
         vector_symmetry="polar",
         scale_by_value: bool = False,
+        offset: float = 0.0,
     ):
         self.u_nvectors = None
+        self.offset = float(offset)
         self._last_data_ts = None
         self.clipping = clipping or Clipping()
         self.function_data = function_data
@@ -98,12 +100,28 @@ class VectorRenderer(ShapeRenderer):
         self.region_visibility = None
         super().__init__(self.generate_shape(), None, None, colormap=colormap)
 
+    def _grid_uniform_data(self):
+        # vec2f(grid spacing, offset): offset shifts arrows along the surface /
+        # clipping plane normal in units of half the spacing (webgui)
+        return np.array([self.grid_spacing, self.offset], dtype=np.float32)
+
+    def _create_grid_uniform(self):
+        self.u_grid_spacing = uniform_from_array(
+            self._grid_uniform_data(), label="grid_spacing",
+            reuse=getattr(self, "u_grid_spacing", None)
+        )
+
+    def _write_grid_uniform(self):
+        if getattr(self, "u_grid_spacing", None) is not None:
+            write_array_to_buffer(self.u_grid_spacing, self._grid_uniform_data())
+
     def set_grid_size(self, grid_size: float):
         self.grid_spacing = 1/grid_size * self.box_size
-        if hasattr(self, "u_grid_spacing") and self.u_grid_spacing is not None:
-            write_array_to_buffer(
-                self.u_grid_spacing, np.array([self.grid_spacing], dtype=np.float32)
-            )
+        self._write_grid_uniform()
+
+    def set_offset(self, offset: float):
+        self.offset = float(offset)
+        self._write_grid_uniform()
         
     def set_needs_update(self):
         self.function_data.set_needs_update()
@@ -153,10 +171,7 @@ class VectorRenderer(ShapeRenderer):
         return self.region_visibility is not None
 
     def get_compute_bindings(self):
-        self.u_grid_spacing = uniform_from_array(
-            np.array([self.grid_spacing], dtype=np.float32), label="grid_spacing",
-            reuse=self.u_grid_spacing if hasattr(self, "u_grid_spacing") else None
-        )
+        self._create_grid_uniform()
         buffers = self.function_data.get_buffers()
         mesh_data = self.function_data.mesh_data
         self._u_subdivision = uniform_from_array(
@@ -247,10 +262,7 @@ class VectorRenderer(ShapeRenderer):
         self.allocate_buffers()
         assert hasattr(self, "n_search_els") and self.n_search_els > 0, "n_search_els should be set in the renderer"
         assert hasattr(self, "compute_shader_file") and hasattr(self, "compute_entry_point"), "compute_shader_file and compute_entry_point should be set in the renderer"
-        self.u_grid_spacing = uniform_from_array(
-            np.array([self.grid_spacing], dtype=np.float32), label="grid_spacing",
-            reuse=self.u_grid_spacing if hasattr(self, "u_grid_spacing") else None
-        )
+        self._create_grid_uniform()
         n_work_groups = min(self.n_search_els // 256 + 1, 1024)
         count_shader = self.compute_shader_file.replace('.wgsl', '_count.wgsl')
         count_bindings = [
@@ -456,7 +468,7 @@ class VectorRenderer(ShapeRenderer):
                 self._scene.render()
 
     def _grid_size_export_interaction(self, buffer_registry):
-        """Expose the arrow grid density as a slider in the JS-engine GUI.
+        """Expose the arrow grid density and offset as sliders in the JS-engine GUI.
 
         Writes ``box_size / grid_size`` to the compute pass's grid-spacing
         uniform (matching :meth:`set_grid_size`); that buffer is the recompute
@@ -476,9 +488,11 @@ class VectorRenderer(ShapeRenderer):
         return [gui_interaction(
             self._vector_gui_label,
             [Slider(var="grid_size", name="Grid size",
-                    default=float(round(current)), min=2.0, max=80.0, step=1.0)],
+                    default=float(round(current)), min=2.0, max=80.0, step=1.0),
+             Slider(var="offset", name="Offset", default=self.offset, min=-1.0, max=1.0, step=0.001)],
             [Write(targets=[Target(buf_id, offset=0, dtype="f32")],
-                   expr=f"{box!r} / Math.max(grid_size, 1.0)", trigger="grid_size")],
+                   expr=f"{box!r} / Math.max(grid_size, 1.0)", trigger="grid_size"),
+             Write(targets=[Target(buf_id, offset=4, dtype="f32")], expr="offset", trigger="offset")],
         )]
 
     def get_export_interactions(self, options, buffer_registry):
@@ -496,13 +510,19 @@ class VectorRenderer(ShapeRenderer):
         return out
 
 class SurfaceVectors(VectorRenderer):
-    _vector_gui_label = "Surface Vectors"
+    _vector_gui_label = "Display/Vectors"
 
-    def __init__(self, function_data: FunctionData, grid_size: float = 20, clipping: Clipping = None, colormap: Colormap = None, symmetry=None, vector_symmetry="polar", scale_by_value: bool = False):
+    def get_export_interactions(self, options, buffer_registry):
+        from .mesh import _display_toggle_interactions
+
+        out = list(super().get_export_interactions(options, buffer_registry))
+        return out + _display_toggle_interactions(self, "vectors", "Vectors")
+
+    def __init__(self, function_data: FunctionData, grid_size: float = 20, clipping: Clipping = None, colormap: Colormap = None, symmetry=None, vector_symmetry="polar", scale_by_value: bool = False, offset: float = 0.0):
         self.compute_shader_file = "ngsolve/surface_vectors.wgsl"
         self.compute_entry_point = "compute_surface_vectors"
         self.u_ntrigs = None
-        super().__init__(function_data=function_data, grid_size=grid_size, clipping=clipping, colormap=colormap, symmetry=symmetry, vector_symmetry=vector_symmetry, scale_by_value=scale_by_value)
+        super().__init__(function_data=function_data, grid_size=grid_size, clipping=clipping, colormap=colormap, symmetry=symmetry, vector_symmetry=vector_symmetry, scale_by_value=scale_by_value, offset=offset)
         self.gpu_objects.clipping = self.clipping
         self._vec_js = False
         self._vec_indirect = None
@@ -619,7 +639,20 @@ class SurfaceVectors(VectorRenderer):
         return result
 
 class ClippingVectors(VectorRenderer):
-    _vector_gui_label = "Clipping Vectors"
+    _vector_gui_label = "Clipping/Vectors"
+
+    def get_export_interactions(self, options, buffer_registry):
+        from webgpu.export.gui import Checkbox, Target, Write, gui_interaction
+
+        out = list(super().get_export_interactions(options, buffer_registry))
+        ids = [f"render_{self._id}", f"render_{self._id}_transparent"]
+        out.append(gui_interaction(
+            "Clipping",
+            [Checkbox(var="show_vectors", name="Vectors", default=True)],
+            [Write(targets=[Target(i, dtype="pass_enable") for i in ids],
+                   expr="show_vectors ? 1 : 0", trigger="show_vectors")],
+        ))
+        return out
 
     def __init__(
         self,
@@ -630,6 +663,7 @@ class ClippingVectors(VectorRenderer):
         symmetry=None,
         vector_symmetry="polar",
         scale_by_value: bool = False,
+        offset: float = 0.0,
     ):
         self.compute_shader_file = "ngsolve/clipping_vectors.wgsl"
         self.compute_entry_point = "compute_clipping_vectors"
@@ -638,7 +672,7 @@ class ClippingVectors(VectorRenderer):
         super().__init__(
             function_data=function_data, grid_size=grid_size, clipping=clipping,
             colormap=colormap, symmetry=symmetry, vector_symmetry=vector_symmetry,
-            scale_by_value=scale_by_value)
+            scale_by_value=scale_by_value, offset=offset)
         self.__clipping = Clipping()
         # JS engine owns the clip-vector compute (countThenFill) once captured;
         # set in get_export_compute_passes. While owned, a clip-plane move needs
@@ -701,10 +735,7 @@ class ClippingVectors(VectorRenderer):
         self.n_vectors = 1
         self.allocate_buffers()
         assert self.n_search_els > 0
-        self.u_grid_spacing = uniform_from_array(
-            np.array([self.grid_spacing], dtype=np.float32), label="grid_spacing",
-            reuse=self.u_grid_spacing if hasattr(self, "u_grid_spacing") else None
-        )
+        self._create_grid_uniform()
         self.u_ntets = uniform_from_array(
             np.array([self.n_search_els], dtype=np.uint32), label="n_tets",
             reuse=self.u_ntets)

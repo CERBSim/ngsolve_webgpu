@@ -1,3 +1,4 @@
+import json
 import math
 import time
 import threading
@@ -295,8 +296,9 @@ class FunctionData:
             options = {"Norm": -1}
             for d in range(self.num_components):
                 options[str(d)] = d
+            # shares the Function folder with complex Mode, whose colormap range depends on it
             self._component_param = GuiParam(
-                "dropdown", "Component", options=options, default=-1
+                "dropdown", "Component", options=options, default=-1, folder="Function",
             )
         return self._component_param
 
@@ -861,7 +863,41 @@ class FunctionSettings(BaseRenderer):
             self.uniform.update_buffer()
 
 
-def _complex_phase_export_interactions(uniforms_with_mode, registry, label="Complex", state=None):
+def _colormap_range_interactions(data, colormap):
+    """Autoscaled range per Component (and complex Mode), proposed to the Colormap folder,
+    which applies it while its Autoscale is on."""
+    from webgpu.colormap import _clean_autoscale_range
+    from webgpu.export.gui import VarTarget, Write, gui_interaction
+
+    if data is None or colormap is None or (data.num_components <= 1 and not data.is_complex):
+        return []
+    components = range(-1, data.num_components) if data.num_components > 1 else [0]
+    # complex: Real, Imag rotate the phase, Abs, Arg
+    modes = ([ComplexSettings.PHASE_ROTATE, ComplexSettings.PHASE_ROTATE,
+              ComplexSettings.ABS, ComplexSettings.ARG] if data.is_complex else [None])
+    table = []
+    for mode in modes:
+        row = []
+        for comp in components:
+            lo, hi = _clean_autoscale_range(*data.value_range(comp, mode))
+            if colormap.fixed_min is not None:
+                lo = colormap.fixed_min
+            if colormap.fixed_max is not None:
+                hi = colormap.fixed_max
+            row.append([float(lo), float(hi)])
+        table.append(row)
+    index = "component + 1" if data.num_components > 1 else "0"
+    # the animation always rotates the phase
+    mode = "animate ? 0 : cmode" if data.is_complex else "0"
+    entry = f"{json.dumps(table)}[{mode}][{index}]"
+    triggers = (["cmode", "animate"] if data.is_complex else []) + (
+        ["component"] if data.num_components > 1 else [])
+    writes = [Write(targets=[VarTarget(var, folder="Colormap")], expr=f"{entry}[{i}]", trigger=trigger)
+              for trigger in triggers for i, var in enumerate(("amin", "amax"))]
+    return [gui_interaction("Function", [], writes)]
+
+
+def _complex_phase_export_interactions(uniforms_with_mode, registry, label="Function", state=None):
     """Build a generic gui Interaction for complex visualization.
 
     uniforms_with_mode: iterable of (uniform_obj, has_mode_field).
@@ -917,29 +953,25 @@ def _complex_phase_export_interactions(uniforms_with_mode, registry, label="Comp
             default=cmode,
         ))
         # Map cmode -> shader mode: 0,1 -> 0; 2 -> 1; 3 -> 2.
-        writes.append(Write(
-            targets=mode_targets,
-            expr="cmode <= 1 ? 0 : (cmode - 1)",
-            trigger="cmode",
-        ))
-        # Real/Imag set fixed phase (only when not animating).
-        writes.append(Write(
-            targets=phase_targets,
-            expr="cmode == 1 ? -Math.PI/2 : 0",
-            when="cmode <= 1 && !animate",
-            trigger="cmode",
-        ))
+        for trigger in ("cmode", "animate"):
+            writes.append(Write(
+                targets=mode_targets,
+                expr="cmode <= 1 ? 0 : (cmode - 1)",
+                when="!animate", trigger=trigger,
+            ))
 
-    controls.append(Slider(var="phase", name="Phase",
-                          default=phase, min=0.0, max=6.283, step=0.01))
-    writes.append(Write(
-        targets=phase_targets, expr="phase",
-        when="!animate", trigger="phase",
-    ))
-
-    controls.append(Checkbox(var="animate", name="Animate", default=animate))
-    controls.append(Slider(var="speed", name="Speed",
-                          default=speed, min=0.1, max=5.0, step=0.1))
+    # Real/Imag: Re(z e^{i phase}), Imag is Real shifted by -pi/2
+    phase_expr = "(cmode == 1 ? -Math.PI/2 : 0) + phase" if mode_targets else "phase"
+    for trigger in (["cmode", "phase", "animate"] if mode_targets else ["phase", "animate"]):
+        writes.append(Write(
+            targets=phase_targets, expr=phase_expr,
+            when="cmode <= 1 && !animate" if mode_targets else "!animate", trigger=trigger,
+        ))
+    controls.append(Slider(var="phase", name="Phase", default=phase, min=0.0, max=6.283, step=0.01,
+                           visible_if="cmode <= 1 && !animate" if mode_targets else "!animate"))
+    controls.append(Checkbox(var="animate", name="Animate phase", default=animate))
+    controls.append(Slider(var="speed", name="Speed", default=speed, min=0.1, max=5.0, step=0.1,
+                           visible_if="animate"))
     writes.append(Write(
         targets=phase_targets,
         expr="(t*speed*2*Math.PI) % (2*Math.PI)",
@@ -998,7 +1030,7 @@ def _component_export_interactions(uniform, dim, registry, label="Function",
     )]
 
 
-def _shrink_export_interactions(uniform, registry, label="3D Elements", offset=4):
+def _shrink_export_interactions(uniform, registry, label="Display", offset=4):
     """Slider for the shrink field (f32) of a uniform buffer."""
     from webgpu.export.gui import gui_interaction, Slider, Write, Target
 
@@ -1118,17 +1150,14 @@ def _bind_component_param(renderer):
     param = renderer.data.component_param
     if param is None:
         return
+    # the colormap range follows via _colormap_range_interactions
     param.bind(renderer.gpu_objects.settings, "component")
-    if renderer.gpu_objects.colormap.autoscale:
-        param.affects(renderer.gpu_objects.colormap, "min",
-                     values=lambda: renderer.data.min_values)
-        param.affects(renderer.gpu_objects.colormap, "max",
-                     values=lambda: renderer.data.max_values)
     renderer._gui_params.append(param)
 
 
 class CFRenderer(BaseMeshElements2d):
     """Use "vertices", "index" and "trig_function_values" buffers to render a mesh"""
+    _display_toggle = ("surface", "Surface")
 
     fragment_entry_point = "fragmentTrig"
     select_entry_point = "select2dElement"
@@ -1279,6 +1308,7 @@ class CFRenderer(BaseMeshElements2d):
                 buffer_registry,
                 state=self.gpu_objects.complex_settings,
             )
+        out += _colormap_range_interactions(self.data, self.gpu_objects.colormap)
         return out
 
     def set_needs_update(self):

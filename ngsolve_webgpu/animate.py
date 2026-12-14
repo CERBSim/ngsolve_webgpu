@@ -131,7 +131,7 @@ class Animation(MultipleRenderer):
                 type="time_animation",
                 buffer_id=targets[0]["buffer_id"],  # primary (also in `targets`)
                 config={
-                    "label": "Animation",
+                    "label": "Time",
                     "targets": [
                         {"buffer_id": t["buffer_id"], "frames": t["frames"]}
                         for t in targets

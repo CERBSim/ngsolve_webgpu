@@ -12,6 +12,7 @@ from webgpu.webgpu_api import *
 import numpy as np
 
 from .cf import FunctionData, FunctionSettings, ComplexSettings, PhaseAnimation, _complex_phase_export_interactions
+from .cf import _colormap_range_interactions
 from .cf import Binding as CFBinding
 from .cf import _bind_component_param
 
@@ -99,6 +100,11 @@ class ClippingCF(Renderer):
     @active.setter
     def active(self, value):
         self._active = value
+
+    @property
+    def exportable(self):
+        # the plane can be switched on in the engine, the compute skips while it is off
+        return self._active
 
     @property
     def colormap(self):
@@ -238,13 +244,14 @@ class ClippingCF(Renderer):
                 buffer_registry,
                 state=self.gpu_objects.complex_settings,
             )
+        out += _colormap_range_interactions(self.data, self.gpu_objects.colormap)
         # Toggle the clipping function render pass on/off.
         out.append(gui_interaction(
-            "Clipping Function",
-            [Checkbox(var="enabled", name="Enabled", default=True)],
+            "Clipping",
+            [Checkbox(var="show_function", name="Function", default=True)],
             [Write(
                 targets=[Target(f"render_{self._id}", dtype="pass_enable")],
-                expr="enabled ? 1 : 0", trigger="enabled",
+                expr="show_function ? 1 : 0", trigger="show_function",
             )],
         ))
         return out

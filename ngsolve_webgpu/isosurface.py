@@ -122,7 +122,7 @@ def _isosurface_value_export_interactions(settings, levelset, buffer_registry):
     lo, hi = _levelset_value_range(levelset)
     # IsosurfaceUniform layout: subdivision (u32 @0), value (f32 @4)
     return [gui_interaction(
-        settings.label,
+        "Display/" + settings.label,
         [Slider(var="value", name="Level", default=float(uniform.value),
                 min=lo, max=hi, step=(hi - lo) / 100.0)],
         [Write(targets=[Target(buf_id, offset=4, dtype="f32")],

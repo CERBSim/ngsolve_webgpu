@@ -16,7 +16,7 @@ from webgpu.view_settings import CameraSettings
 import netgen.occ as ngocc
 
 from .cf import FunctionData
-from .mesh import MeshData, MeshElements2d, MeshWireframe2d
+from .mesh import MeshData, MeshElements2d, MeshSegments, MeshWireframe2d
 from .geometry import GeometryRenderer
 from .isolines import IsolineRenderer, ClippingIsolineRenderer
 from .view_settings import split_draw_kwargs
@@ -187,7 +187,7 @@ def _apply_function_settings(fs, function_data, renderers):
         return
     modes = {
         "real": (ComplexSettings.PHASE_ROTATE, fs.phase),
-        "imag": (ComplexSettings.PHASE_ROTATE, -np.pi / 2),
+        "imag": (ComplexSettings.PHASE_ROTATE, fs.phase - np.pi / 2),
         "abs": (ComplexSettings.ABS, 0.0),
         "arg": (ComplexSettings.ARG, 0.0),
     }
@@ -271,6 +271,11 @@ def _build(obj, mesh, order, deformation, contact, kwargs, stacklevel=3):
     if mesh is not None and display.wireframe:
         render_objects.append(MeshWireframe2d(mesh_data, clipping=clipping))
 
+    if mesh is not None and display.edges:
+        edges = MeshSegments(mesh_data, clipping=clipping)
+        edges.line_width = display.line_thickness or 1.5
+        render_objects.append(edges)
+
     if draw_mesh and display.surface:
         region_colors = None if colors is None else _region_colors(mesh_data.ngs_mesh, colors)
         render_objects.append(MeshElements2d(mesh_data, clipping=clipping, colors=region_colors))
@@ -287,7 +292,8 @@ def _build(obj, mesh, order, deformation, contact, kwargs, stacklevel=3):
         if display.vectors:
             from .vectors import SurfaceVectors, ClippingVectors
 
-            options = {"grid_size": display.vectors_grid_size, **vector_options}
+            options = {"grid_size": display.vectors_grid_size, "offset": display.vectors_offset,
+                       **vector_options}
             render_objects.append(
                 SurfaceVectors(function_data, clipping=clipping, colormap=colormap, **options)
             )
@@ -300,9 +306,10 @@ def _build(obj, mesh, order, deformation, contact, kwargs, stacklevel=3):
                                                   n_lines=n_lines, thickness=display.isoline_thickness,
                                                   show_field=True, colormap=colormap)
             render_objects.append(clipping_cf)
+        for r in render_objects:
+            if isinstance(r, (IsolineRenderer, ClippingIsolineRenderer)):
+                r.isoline_gui = display.isolines > 0
         _apply_function_settings(settings.function, function_data, render_objects)
-        if display.vectors and display.vectors_offset:
-            warnings.warn("Draw: vectors offset is not supported and ignored", stacklevel=stacklevel)
 
     scale = settings.function.deformation_scale
     z_lift = mesh is not None and _z_deformable(obj, mesh_data)
@@ -325,11 +332,18 @@ def _build(obj, mesh, order, deformation, contact, kwargs, stacklevel=3):
     if display.subdivision is not None:
         mesh_data.subdivision = display.subdivision
 
+    if mesh is not None:
+        _region_visibility(mesh_data, render_objects, display.regions)
+
     if contact:
         from .contact import ContactPairs
 
         render_objects.append(ContactPairs(mesh, contact, **contact_options))
 
+    if settings.view.gizmo:
+        from webgpu.gizmo import CoordinateAxes
+
+        render_objects.append(CoordinateAxes())
     animation = _multidim_animation(obj, deformation_gf, mesh_data if mesh is not None else None,
                                     render_objects, settings, colormap)
     if animation is not None:
@@ -341,6 +355,26 @@ def _build(obj, mesh, order, deformation, contact, kwargs, stacklevel=3):
         pmin[2], pmax[2] = min(pmin[2], scale * lo), max(pmax[2], scale * hi)
     settings.clipping.apply(clipping, 0.5 * (np.asarray(pmin) + np.asarray(pmax)))
     return render_objects, settings, pmin, pmax
+
+
+def _region_visibility(mesh_data, render_objects, regions):
+    """Per-region visibility shared by the renderers (Display/Regions in the panel), for meshes
+    with several materials or boundaries. ``regions`` maps region names to initial visibility."""
+    from .region_visibility import RegionState, RegionVisibility
+
+    state = RegionState(mesh_data)
+    if len(state.unique_materials) < 2 and len(state.unique_boundaries) < 2:
+        return
+    for name, visible in regions.items():
+        if name in state.materials and not visible:
+            state.hidden.add(name)
+        elif name in state.boundaries and not visible:
+            state.overrides[name] = False
+    rv = RegionVisibility(state.vol_alphas(), state.surf_alphas())
+    rv.state = state
+    for r in render_objects:
+        if hasattr(r, "region_visibility"):
+            r.region_visibility = rv
 
 
 def _is_multidim(gf):

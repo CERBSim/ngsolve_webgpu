@@ -9,7 +9,7 @@
 @group(0) @binding(25) var<storage, read_write> directions_imag: array<f32>;
 #endif IS_COMPLEX
 @group(0) @binding(29) var<storage, read_write> values: array<f32>;
-@group(0) @binding(31) var<uniform> u_gridsize: f32;
+@group(0) @binding(31) var<uniform> u_grid: vec2f;  // spacing, offset
 
 @compute @workgroup_size(256)
 fn compute_surface_vectors(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -29,7 +29,7 @@ fn compute_surface_vectors(@builtin(global_invocation_id) id: vec3<u32>) {
       p[2] = evalTrigVec3(&mesh.data, trigId, vec2f(0.0, 0.0), mesh.offset_curvature_2d);
     }
 
-    let gridsize = 2.0 * u_gridsize;
+    let gridsize = 2.0 * u_grid.x;
 
     var dir: u32 =0;
     var dir1: u32 =0;
@@ -78,6 +78,7 @@ fn compute_surface_vectors(@builtin(global_invocation_id) id: vec3<u32>) {
               if (lam.x >= 0 && lam.y >= 0 && lam.x+lam.y <= 1)
                 {
                   var cp = p[0] + lam.x * (p[1] - p[0]) + lam.y * (p[2] - p[0]);
+                  cp += u_grid.y * 0.5 * gridsize * normalize(n);
                   let eval_lam = vec2f(1.0 - lam.x - lam.y, lam.x);
                   
                   let v_ri = evalTrigVec3ReIm(&u_function_values_2d, trigId, eval_lam, 0u);

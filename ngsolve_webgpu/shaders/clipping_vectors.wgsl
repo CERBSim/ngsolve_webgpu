@@ -11,7 +11,7 @@
 #endif IS_COMPLEX
 @group(0) @binding(29) var<storage, read_write> values: array<f32>;
 @group(0) @binding(24) var<uniform> u_ntets: u32;
-@group(0) @binding(31) var<uniform> u_gridsize: f32;
+@group(0) @binding(31) var<uniform> u_grid: vec2f;  // spacing, offset
 
 #ifdef NEED_EVAL
 fn evalTetReIm(data: ptr<storage, array<f32>, read>,
@@ -68,6 +68,10 @@ fn evalTetReIm(data: ptr<storage, array<f32>, read>,
 
 @compute @workgroup_size(256)
 fn compute_clipping_vectors(@builtin(global_invocation_id) id: vec3<u32>) {
+  // no plane, no arrows (the plane can be switched on in the panel)
+  if ((u_clipping.mode & 1u) == 0u) {
+    return;
+  }
   for (var tetId = id.x; tetId<u_ntets; tetId+=256*1024) {
 #ifdef REGION_VISIBILITY
     if (regionAlphaVol(getTetrahedron(tetId).index) == 0.0) {
@@ -142,7 +146,7 @@ fn compute_clipping_vectors(@builtin(global_invocation_id) id: vec3<u32>) {
 
     let minv = 1.0/mdet * mat2x2f( m[1][1], -m[0][1], -m[1][0], m[0][0] );
     
-    let gridsize = u_gridsize;
+    let gridsize = u_grid.x;
     let smin = ceil(min2d.x / gridsize) * gridsize;
     let smax = floor(max2d.x / gridsize) * gridsize;
     let tmin = ceil(min2d.y / gridsize) * gridsize;
@@ -190,7 +194,7 @@ fn compute_clipping_vectors(@builtin(global_invocation_id) id: vec3<u32>) {
 #endif SCALE_BY_VALUE
                       let index = atomicAdd(&count_vectors, 1);
                       if (index * 3u + 2u >= arrayLength(&positions)) { continue; }
-                      cp += 0.5 * gridsize * normalize(u_clipping.plane.xyz);
+                      cp += 0.5 * (1.0 + u_grid.y) * gridsize * normalize(u_clipping.plane.xyz);
 
                       positions[index*3+0] = cp[0];
                       positions[index*3+1] = cp[1];

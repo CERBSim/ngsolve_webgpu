@@ -2,7 +2,7 @@
 #import ngsolve/region_visibility
 
 @group(0) @binding(21) var<storage, read_write> count_vectors: atomic<u32>;
-@group(0) @binding(31) var<uniform> u_gridsize: f32;
+@group(0) @binding(31) var<uniform> u_grid: vec2f;  // spacing, offset
 
 // Inline curved position evaluation using mesh curvature data (de Casteljau).
 // Avoids importing eval/trig which would declare extra storage bindings.
@@ -53,7 +53,7 @@ fn compute_surface_vectors(@builtin(global_invocation_id) id: vec3<u32>) {
       p[2] = evalCurvedPos(trigId, vec2f(0.0, 0.0));
     }
     
-    let gridsize = 2.0 * u_gridsize;
+    let gridsize = 2.0 * u_grid.x;
 
     var dir: u32 =0;
     var dir1: u32 =0;
