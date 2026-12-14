@@ -1,15 +1,21 @@
+import warnings
+
 import numpy as np
 import ngsolve as ngs
 import webgpu.jupyter as wj
-from webgpu import Renderer
+from webgpu import Renderer, Scene
+from webgpu.camera import Camera
 from webgpu.clipping import Clipping
 from webgpu.colormap import Colorbar, Colormap
+from webgpu.light import Light
+from webgpu.utils import max_bounding_box
 import netgen.occ as ngocc
 
 from .cf import FunctionData
 from .mesh import MeshData, MeshElements2d, MeshWireframe2d
 from .geometry import GeometryRenderer
 from .isolines import IsolineRenderer, ClippingIsolineRenderer
+from .view_settings import split_draw_kwargs
 
 _local_path = None  # change this to local path of pyodide compiled zip files
 
@@ -116,12 +122,8 @@ def Draw(
     width=600,
     height=600,
     order: int = 2,
-    vectors=None,
     deformation=None,
-    subdivision: int | None = None,
     contact: ngs.ContactBoundary | None = None,
-    clipping: bool | dict | None = None,
-    isolines: bool | int | None = None,
     **kwargs,
 ):
     """
@@ -144,23 +146,33 @@ def Draw(
 
     order : int
         The order which is used to render the CoefficientFunction. Default is 2.
+
+    settings : ViewSettings | dict
+        View settings, also the ``settings`` dict of ``ngsolve.webgui.Draw``.
+
+    The viewing arguments of ``ngsolve.webgui.Draw`` are accepted as well, e.g. ``min``,
+    ``max``, ``autoscale``, ``euler_angles``, ``center``, ``radius``, ``clipping``
+    (``True`` or a dict with ``x, y, z`` normal, ``dist``, ``pnt``/``center``),
+    ``vectors``, ``isolines``, ``subdivision``. See ``ngsolve_webgpu.view_settings``.
     """
     if isinstance(obj, Renderer):
         obj = [obj]
-        
+
     if isinstance(obj, list):
         return wj.Draw(obj, width, height)
 
+    settings, rest = split_draw_kwargs(kwargs)
+    vector_options = rest.pop("vectors", {})
+    contact_options = {k: rest.pop(k) for k in ("thickness", "color") if contact and k in rest}
+    if rest:
+        warnings.warn(f"Draw: ignoring unsupported arguments {sorted(rest)}", stacklevel=2)
+
     # create gui before calling render
     render_objects = []
-    _clip = clipping
     clipping = Clipping()
-    if isinstance(_clip, bool):
-        clipping.mode = clipping.Mode.PLANE if _clip else clipping.Mode.DISABLED
-    elif isinstance(_clip, dict):
-        clipping.mode = clipping.Mode.PLANE if _clip.get("enabled", True) else clipping.Mode.DISABLED
-        clipping.normal = [_clip.get("nx", 0), _clip.get("ny", -1), _clip.get("nz", 0)]
     colormap = Colormap()
+    settings.colormap.apply(colormap)
+    display = settings.display
     if isinstance(obj, ngs.Mesh | ngs.Region):
         mesh = obj
     if isinstance(obj, ngocc.TopoDS_Shape):
@@ -186,26 +198,25 @@ def Draw(
 
     if mesh is not None:
         mesh_data = MeshData(mesh)
-        wf = MeshWireframe2d(mesh_data, clipping=clipping)
-        render_objects.append(wf)
+        if display.wireframe:
+            render_objects.append(MeshWireframe2d(mesh_data, clipping=clipping))
 
-    if isinstance(obj, ngs.Mesh | ngs.Region):
+    if isinstance(obj, ngs.Mesh | ngs.Region) and display.surface:
         render_objects.append(MeshElements2d(mesh_data, clipping=clipping))
 
     if isinstance(obj, ngs.CoefficientFunction):
         function_data = FunctionData(mesh_data, obj, order)
-        if isolines is not None:
-            n_lines = isolines if isinstance(isolines, int) else 10
-        else:
-            n_lines = 0
-        r_cf = IsolineRenderer(function_data, n_lines=n_lines, show_field=True,
-                              clipping=clipping, colormap=colormap, **kwargs)
-        render_objects.append(r_cf)
-        render_objects.append(Colorbar(colormap=colormap))
-        if vectors:
-            options = vectors if isinstance(vectors, dict) else {}
+        n_lines = display.isolines
+        if display.surface:
+            r_cf = IsolineRenderer(function_data, n_lines=n_lines, thickness=display.isoline_thickness,
+                                   show_field=True, clipping=clipping, colormap=colormap)
+            render_objects.append(r_cf)
+        if settings.colormap.show_colorbar:
+            render_objects.append(Colorbar(colormap=colormap))
+        if display.vectors:
             from .vectors import SurfaceVectors, ClippingVectors
 
+            options = {"grid_size": display.vectors_grid_size, **vector_options}
             render_objects.append(
                 SurfaceVectors(function_data, clipping=clipping, colormap=colormap, **options)
             )
@@ -213,38 +224,33 @@ def Draw(
                 render_objects.append(
                     ClippingVectors(function_data, clipping=clipping, colormap=colormap, **options)
                 )
-        if dim == 3:
+        if dim == 3 and settings.clipping.function:
             clipping_cf = ClippingIsolineRenderer(function_data, clipping=clipping,
-                                                     n_lines=n_lines, show_field=True, colormap=colormap)
+                                                  n_lines=n_lines, thickness=display.isoline_thickness,
+                                                  show_field=True, colormap=colormap)
             render_objects.append(clipping_cf)
 
     if deformation:
         mesh_data.deformation_data = FunctionData(mesh_data, deformation, order=min(order, 3))
 
-    if subdivision is not None:
-        mesh_data.subdivision = subdivision
+    if display.subdivision is not None:
+        mesh_data.subdivision = display.subdivision
 
     if contact:
         from .contact import ContactPairs
 
-        contact_renderer = ContactPairs(mesh, contact, **kwargs)
+        contact_renderer = ContactPairs(mesh, contact, **contact_options)
         render_objects.append(contact_renderer)
 
-    boxes = [o.get_bounding_box() for o in render_objects]
-    boxes = [b for b in boxes if b is not None]
-    if boxes:
-        pmin = np.array(boxes[0][0])
-        pmax = np.array(boxes[0][1])
-        for b in boxes[1:]:
-            pmin = np.minimum(pmin, np.array(b[0]))
-            pmax = np.maximum(pmax, np.array(b[1]))
-        center = 0.5 * (pmin + pmax)
-        if _clip is not None and isinstance(_clip, dict):
-            clipping.center = [_clip.get("x", center[0]), _clip.get("y", center[1]), _clip.get("z", center[2])]
-        else:
-            clipping.center = list(center)
+    pmin, pmax = max_bounding_box([o.get_bounding_box() for o in render_objects])
+    settings.clipping.apply(clipping, 0.5 * (np.asarray(pmin) + np.asarray(pmax)))
+    camera = Camera()
+    settings.camera.apply(camera, pmin, pmax)
+    light = Light()
+    settings.light.apply(light)
 
-    scene = wj.Draw(render_objects, width, height)
+    scene = wj.Draw(Scene(render_objects, camera=camera, light=light), width, height)
+    scene.view_settings = settings
 
     # Give renderers a reference to the scene for animation
     for ro in render_objects:

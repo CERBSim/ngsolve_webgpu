@@ -91,7 +91,7 @@ class TestCurvedHex:
 
         scene = Draw(
             ngs.x * ngs.y * ngs.z, mesh, width=600, height=600,
-            clipping={"y": 0.3},
+            clipping={"vec": (0, 1, 0), "pnt": (0, 0.3, 0)},
         )
 
         webgpu_env.assert_matches_baseline(scene, "curved_hex_clipping.png")
@@ -148,7 +148,7 @@ class TestCurvedPrism:
 
         scene = Draw(
             ngs.x * ngs.y * ngs.z, mesh, width=600, height=600,
-            clipping={"y": 0.3},
+            clipping={"vec": (0, 1, 0), "pnt": (0, 0.3, 0)},
         )
 
         webgpu_env.assert_matches_baseline(scene, "curved_prism_clipping.png")
