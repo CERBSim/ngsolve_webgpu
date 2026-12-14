@@ -299,6 +299,7 @@ class FunctionData:
             # shares the Function folder with complex Mode, whose colormap range depends on it
             self._component_param = GuiParam(
                 "dropdown", "Component", options=options, default=-1, folder="Function",
+                setting="function.component",
             )
         return self._component_param
 
@@ -950,7 +951,8 @@ def _complex_phase_export_interactions(uniforms_with_mode, registry, label="Func
         controls.append(Dropdown(
             var="cmode", name="Mode",
             options={"Real": 0, "Imag": 1, "Abs": 2, "Arg": 3},
-            default=cmode,
+            default=cmode, setting="function.complex_mode",
+            setting_expr='["real", "imag", "abs", "arg"][cmode]',
         ))
         # Map cmode -> shader mode: 0,1 -> 0; 2 -> 1; 3 -> 2.
         for trigger in ("cmode", "animate"):
@@ -968,10 +970,11 @@ def _complex_phase_export_interactions(uniforms_with_mode, registry, label="Func
             when="cmode <= 1 && !animate" if mode_targets else "!animate", trigger=trigger,
         ))
     controls.append(Slider(var="phase", name="Phase", default=phase, min=0.0, max=6.283, step=0.01,
-                           visible_if="cmode <= 1 && !animate" if mode_targets else "!animate"))
-    controls.append(Checkbox(var="animate", name="Animate phase", default=animate))
+                           visible_if="cmode <= 1 && !animate" if mode_targets else "!animate",
+                           setting="function.phase"))
+    controls.append(Checkbox(var="animate", name="Animate phase", default=animate, setting="function.animate"))
     controls.append(Slider(var="speed", name="Speed", default=speed, min=0.1, max=5.0, step=0.1,
-                           visible_if="animate"))
+                           visible_if="animate", setting="function.speed"))
     writes.append(Write(
         targets=phase_targets,
         expr="(t*speed*2*Math.PI) % (2*Math.PI)",
@@ -1025,7 +1028,8 @@ def _component_export_interactions(uniform, dim, registry, label="Function",
                 ))
     return [gui_interaction(
         label,
-        [Dropdown(var="component", name="Component", options=options, default=-1)],
+        [Dropdown(var="component", name="Component", options=options, default=-1,
+                  setting="function.component")],
         writes,
     )]
 

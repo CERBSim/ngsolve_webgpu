@@ -277,11 +277,13 @@ def region_export_interactions(rv, registry):
         return []
     mats, bnds = state.unique_materials, state.unique_boundaries
     # unchecked: hidden, checked: automatic
-    controls = [Checkbox(var=f"m{i}", name=n, default=state.material_visible(n))
+    controls = [Checkbox(var=f"m{i}", name=n, default=state.material_visible(n),
+                         setting=["display", "regions", n], setting_expr=f"m{i} ? null : false")
                 for i, n in enumerate(mats)]
     if bnds:
         controls.append(Separator(var="_sep"))
-        controls += [Checkbox(var=f"b{i}", name=n, default=state.overrides.get(n) is not False)
+        controls += [Checkbox(var=f"b{i}", name=n, default=state.overrides.get(n) is not False,
+                              setting=["display", "regions", n], setting_expr=f"b{i} ? null : false")
                      for i, n in enumerate(bnds)]
     vol = [f"m{mats.index(n)}" for n in state.materials]
     if state.dim == 3:

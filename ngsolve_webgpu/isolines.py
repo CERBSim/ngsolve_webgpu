@@ -130,11 +130,12 @@ def _isoline_export_interactions(uniform, buffer_registry, label="Display/Isolin
     return [gui_interaction(
         label,
         [
-            Checkbox(var="enabled", name="Enabled", default=uniform.n_lines > 0),
+            Checkbox(var="enabled", name="Enabled", default=uniform.n_lines > 0,
+                     setting="display.isolines", setting_expr="enabled ? Math.round(count) : 0"),
             Slider(var="count", name="Count", default=float(uniform.n_lines),
                    min=0.0, max=50.0, step=1.0),
             Slider(var="thickness", name="Thickness", default=float(uniform.thickness),
-                   min=0.5, max=5.0, step=0.1),
+                   min=0.5, max=5.0, step=0.1, setting="display.isoline_thickness"),
         ],
         [
             Write(targets=[Target(buf_id, offset=0, dtype="u32")],

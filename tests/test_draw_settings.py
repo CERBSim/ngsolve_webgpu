@@ -389,3 +389,32 @@ def test_region_panel(webgpu_env):
     state = RegionState(mesh)
     state.hidden.add(state.unique_materials[0])
     assert alphas == list(state.vol_alphas()) + list(state.surf_alphas())
+
+
+def test_panel_setting_paths(webgpu_env, cube):
+    """Every panel control tagged for "Copy as Python" names an existing ViewSettings field."""
+    import dataclasses
+
+    import ngsolve as ngs
+    from webgpu.export.capture import capture_scene
+    from ngsolve_webgpu.view_settings import ViewSettings
+
+    fes = ngs.H1(cube, order=1)
+    gf = ngs.GridFunction(fes, multidim=0)
+    for k in range(2):
+        g = ngs.GridFunction(fes)
+        g.Set(k * ngs.x)
+        gf.AddMultiDimComponent(g.vec)
+    paths = []
+    for obj, kw in ((ngs.CF((ngs.x, 1j * ngs.y, ngs.z)), dict(vectors=True, isolines=5, clipping=True)),
+                    (gf, {})):
+        for i in capture_scene(_draw(webgpu_env, obj, cube, **kw)).interactions:
+            if i.type == "time_animation":
+                paths.append([i.config["settings"], "t"])
+            paths += [c["setting"] for c in i.config.get("controls", []) if "setting" in c]
+    assert len(paths) > 30
+    for path in paths:
+        keys = path.split(".") if isinstance(path, str) else path
+        section = getattr(ViewSettings(), keys[0])
+        assert keys[1] in {f.name for f in dataclasses.fields(section)}, path
+        assert len(keys) == 2 or isinstance(getattr(section, keys[1]), dict), path

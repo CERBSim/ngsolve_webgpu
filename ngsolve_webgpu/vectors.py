@@ -485,11 +485,15 @@ class VectorRenderer(ShapeRenderer):
             return []
         box = float(self.box_size)
         current = box / self.grid_spacing if self.grid_spacing else 20.0
+        display = self._vector_gui_label == "Display/Vectors"  # clipping vectors have no settings
         return [gui_interaction(
             self._vector_gui_label,
             [Slider(var="grid_size", name="Grid size",
-                    default=float(round(current)), min=2.0, max=80.0, step=1.0),
-             Slider(var="offset", name="Offset", default=self.offset, min=-1.0, max=1.0, step=0.001)],
+                    default=float(round(current)), min=2.0, max=80.0, step=1.0,
+                    setting="display.vectors_grid_size" if display else None,
+                    setting_expr="Math.round(grid_size)"),
+             Slider(var="offset", name="Offset", default=self.offset, min=-1.0, max=1.0, step=0.001,
+                    setting="display.vectors_offset" if display else None)],
             [Write(targets=[Target(buf_id, offset=0, dtype="f32")],
                    expr=f"{box!r} / Math.max(grid_size, 1.0)", trigger="grid_size"),
              Write(targets=[Target(buf_id, offset=4, dtype="f32")], expr="offset", trigger="offset")],

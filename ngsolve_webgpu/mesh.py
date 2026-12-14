@@ -1139,7 +1139,8 @@ def _subdivision_interactions(renderer, buffer_registry):
         return []
     ids = [f"render_{renderer._id}", f"render_{renderer._id}_transparent"]
     return [gui_interaction(
-        "View", [Slider("subdivision", "Subdivision", default=int(renderer.subdivision), min=1, max=20, step=1)],
+        "View", [Slider("subdivision", "Subdivision", default=int(renderer.subdivision), min=1, max=20, step=1,
+                        setting="display.subdivision")],
         [Write([Target(buf_id, 0, "u32")], expr="subdivision", trigger="subdivision"),
          Write([Target(i, dtype="vertex_count") for i in ids], expr=renderer._vertex_count_expr,
                trigger="subdivision")],
@@ -1152,7 +1153,7 @@ def _display_toggle_interactions(renderer, var, name):
 
     ids = [f"render_{renderer._id}", f"render_{renderer._id}_transparent"]
     return [gui_interaction(
-        "Display", [Checkbox(var=var, name=name, default=True)],
+        "Display", [Checkbox(var=var, name=name, default=True, setting=f"display.{var}")],
         [Write(targets=[Target(i, dtype="pass_enable") for i in ids],
                expr=f"{var} ? 1 : 0", trigger=var)],
     )]
@@ -1173,7 +1174,8 @@ def _deformation_scale_interactions(mesh_data, buffer_registry):
     vmax = getattr(mesh_data, "deformation_scale_max", None) or max(2 * value, 1.0)
     return [gui_interaction(
         "Function",
-        [Slider("scale", "Deformation", default=value, min=0.0, max=float(vmax), step=vmax / 1000)],
+        [Slider("scale", "Deformation", default=value, min=0.0, max=float(vmax), step=vmax / 1000,
+                setting="function.deformation_scale")],
         [Write([Target(buf_id, 0, "f32")], expr="scale", trigger="scale")],
     )]
 
@@ -1381,7 +1383,7 @@ class MeshSegments(Renderer):
         if self.line_width is not None and self._thickness_uniform is not None:
             out.append(gui_interaction(
                 "View", [Slider("line_width", "Line width", default=float(self.line_width), min=0.5, max=10,
-                                step=0.5)],
+                                step=0.5, setting="display.line_thickness")],
                 [Write([Target(buffer_registry.get_id(self._thickness_uniform), 4, "f32")],
                        expr="line_width", trigger="line_width")],
             ))

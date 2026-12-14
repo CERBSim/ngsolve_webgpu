@@ -237,5 +237,6 @@ class MultidimAnimation(Renderer):
                 "interpolate": bool(ts.interpolate),
                 "loop": bool(ts.loop),
                 "open": True,
+                "settings": "time",
             },
         )]

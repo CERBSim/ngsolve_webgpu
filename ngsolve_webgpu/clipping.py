@@ -248,7 +248,7 @@ class ClippingCF(Renderer):
         # Toggle the clipping function render pass on/off.
         out.append(gui_interaction(
             "Clipping",
-            [Checkbox(var="show_function", name="Function", default=True)],
+            [Checkbox(var="show_function", name="Function", default=True, setting="clipping.function")],
             [Write(
                 targets=[Target(f"render_{self._id}", dtype="pass_enable")],
                 expr="show_function ? 1 : 0", trigger="show_function",
