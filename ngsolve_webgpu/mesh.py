@@ -354,9 +354,23 @@ class MeshBuffers:
         """Numbers of the drawn 2D (``dim`` 2) or 3D elements among all of the
         mesh, None if all are drawn."""
         if dim == 3:
-            if self.el3d_bitarray is None:
-                return None
-            return np.flatnonzero(np.array(self.el3d_bitarray, dtype=bool))
+            numbers = None
+            if self.el3d_bitarray is not None:
+                numbers = np.flatnonzero(np.array(self.el3d_bitarray, dtype=bool))
+            if self.on_region:
+                # same elements as the CF evaluation on the region
+                import ngsolve as ngs
+
+                region = self.reg_or_mesh
+                index = self.mesh.Elements3D().NumPy()["index"]
+                if numbers is not None:
+                    index = index[numbers]
+                if region.VB() == ngs.VOL and region.mesh.dim == 3:
+                    keep = np.isin(index, np.flatnonzero(region.Mask()) + 1)
+                else:
+                    keep = np.zeros(len(index), dtype=bool)
+                numbers = (np.arange(len(keep)) if numbers is None else numbers)[keep]
+            return numbers
         numbers = None
         if self.el2d_bitarray is not None:
             numbers = np.flatnonzero(np.array(self.el2d_bitarray, dtype=bool))
@@ -377,6 +391,7 @@ class MeshBuffers:
         """Update GPU data on next render call"""
         self._last_mesh_timestamp = -1
         self._timestamp = -1
+        self._selection_bbox = None
 
     @property
     def needs_update(self):
@@ -703,9 +718,27 @@ class MeshBuffers:
             flat_coeffs = np.concatenate(all_coeffs).astype(np.float32).view(np.int32)
             self.curvature_3d_data = np.concatenate([header, lookup, flat_coeffs])
 
+    def _selected_elements(self, dim):
+        els = (self.mesh.Elements2D() if dim == 2 else self.mesh.Elements3D()).NumPy()
+        numbers = self.element_numbers(dim)
+        return els if numbers is None else els[numbers]
+
     def get_bounding_box(self):
         pmin, pmax = self.mesh.bounding_box
-        return ([pmin[0], pmin[1], pmin[2]], [pmax[0], pmax[1], pmax[2]])
+        pmin, pmax = [pmin[0], pmin[1], pmin[2]], [pmax[0], pmax[1], pmax[2]]
+        if not (self.on_region or self.el2d_bitarray is not None or self.el3d_bitarray is not None):
+            return pmin, pmax
+        if getattr(self, "_selection_bbox", None) is None:
+            # vertices of the drawn elements only
+            nodes = [els["nodes"][els["nodes"] >= POINTINDEX_BASE] for els in
+                     (self._selected_elements(2), self._selected_elements(3))]
+            nodes = np.unique(np.concatenate(nodes)) - POINTINDEX_BASE
+            if len(nodes) == 0:
+                return pmin, pmax
+            pts = self.mesh.Coordinates()[nodes]
+            pts = np.pad(pts, ((0, 0), (0, 3 - pts.shape[1])))
+            self._selection_bbox = list(pts.min(axis=0)), list(pts.max(axis=0))
+        return self._selection_bbox
 
     def get_buffers(self):
         with self._update_lock:

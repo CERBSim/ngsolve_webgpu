@@ -150,3 +150,8 @@ def test_settings_argument_forms():
 
     round_trip, _ = split_draw_kwargs({"settings": s.to_dict()})
     assert round_trip == s
+
+
+def test_draw_surf_vol_kwargs():
+    s, rest = split_draw_kwargs({"draw_surf": False, "draw_vol": False})
+    assert s.display.surface is False and s.clipping.function is False and rest == {}

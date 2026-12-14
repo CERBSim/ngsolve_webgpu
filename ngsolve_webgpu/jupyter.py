@@ -115,6 +115,58 @@ def _manifold_dim(mesh):
     return mesh.dim
 
 
+def _region_selection(regions):
+    """Mesh and surface/volume element bitarrays drawing exactly the given regions
+    (``ngsolve.Region`` or ``VOL``/``BND`` for all of them), as ``ngsolve.webgui``."""
+    mesh = next((r.mesh for r in regions if isinstance(r, ngs.Region)), None)
+    if mesh is None:
+        raise ValueError("a list of regions needs at least one ngsolve.Region")
+    masks = {}
+    for r in regions:
+        if isinstance(r, ngs.comp.VorB):
+            r = mesh.Materials(".*") if r == ngs.VOL else mesh.Boundaries(".*") if r == ngs.BND else None
+        elif not isinstance(r, ngs.Region):
+            raise TypeError(f"expected ngsolve.Region or VorB in region list, got {type(r).__name__}")
+        if r is None or r.VB() not in (ngs.VOL, ngs.BND):
+            continue
+        m = np.array(r.Mask(), dtype=bool)
+        masks[r.VB()] = masks[r.VB()] | m if r.VB() in masks else m
+
+    def select(els, vb):
+        if vb not in masks:
+            return np.zeros(len(els), dtype=bool)
+        return np.isin(els["index"], np.flatnonzero(masks[vb]) + 1)
+
+    el2d = select(mesh.ngmesh.Elements2D().NumPy(), ngs.BND if mesh.dim == 3 else ngs.VOL)
+    el3d = select(mesh.ngmesh.Elements3D().NumPy(), ngs.VOL) if mesh.dim == 3 else None
+    return mesh, el2d, el3d
+
+
+def _region_colors(mesh, colors):
+    """Surface region colors as 0..255 rgba: ``colors`` is a list (per face descriptor,
+    webgui) or a dict region name -> color; rgb(a) in [0, 1] or 0..255."""
+    fds = mesh.ngmesh.FaceDescriptors()
+    result = [list(fd.color) for fd in fds]
+    if isinstance(colors, dict):
+        names = mesh.GetBoundaries() if mesh.dim == 3 else mesh.GetMaterials()
+        unknown = set(colors) - set(names)
+        if unknown:
+            raise ValueError(f"unknown regions {sorted(unknown)} in colors, available: {sorted(set(names))}")
+        for i, name in enumerate(names):
+            if name in colors and i < len(result):
+                result[i] = list(colors[name])
+    else:
+        for i, c in enumerate(colors[: len(result)]):
+            result[i] = list(c)
+
+    def to_rgba8(c):
+        scale = 1 if any(v > 1 for v in c) else 255
+        c = [int(round(min(max(v * scale, 0), 255))) for v in c]
+        return c + [255] if len(c) == 3 else c
+
+    return [to_rgba8(c) for c in result]
+
+
 def Draw(
     obj: ngs.GridFunction | ngs.CoefficientFunction | ngs.Mesh | ngocc.OCCGeometry | ngocc.TopoDS_Shape | list[Renderer] | Renderer,
     mesh: ngs.Mesh | None = None,
@@ -132,11 +184,13 @@ def Draw(
     Parameters
     ----------
 
-    obj : ngs.CoefficientFunction | ngs.Mesh
-        The CoefficientFunction or Mesh to draw.
+    obj : ngs.CoefficientFunction | ngs.Mesh | ngs.Region | list
+        The CoefficientFunction, Mesh, Region or list of regions to draw.
 
-    mesh : ngs.Mesh | None
-        The mesh to draw. If obj is a CoefficientFunction, mesh is required.
+    mesh : ngs.Mesh | ngs.Region | list | None
+        The mesh to draw. If obj is a CoefficientFunction, mesh is required. A Region
+        draws the region and its boundaries, a list of regions (or ``VOL``/``BND``)
+        exactly these regions.
 
     width : int
         The width of the canvas.
@@ -150,6 +204,10 @@ def Draw(
     settings : ViewSettings | dict
         View settings, also the ``settings`` dict of ``ngsolve.webgui.Draw``.
 
+    colors : list | dict
+        Surface region colors when drawing a mesh: a list per face descriptor or a dict
+        region name -> color, rgb(a) in [0, 1] or 0..255.
+
     The viewing arguments of ``ngsolve.webgui.Draw`` are accepted as well, e.g. ``min``,
     ``max``, ``autoscale``, ``euler_angles``, ``center``, ``radius``, ``clipping``
     (``True`` or a dict with ``x, y, z`` normal, ``dist``, ``pnt``/``center``),
@@ -158,11 +216,12 @@ def Draw(
     if isinstance(obj, Renderer):
         obj = [obj]
 
-    if isinstance(obj, list):
+    if isinstance(obj, list) and any(isinstance(o, Renderer) for o in obj):
         return wj.Draw(obj, width, height)
 
     settings, rest = split_draw_kwargs(kwargs)
     vector_options = rest.pop("vectors", {})
+    colors = rest.pop("colors", None)
     contact_options = {k: rest.pop(k) for k in ("thickness", "color") if contact and k in rest}
     if rest:
         warnings.warn(f"Draw: ignoring unsupported arguments {sorted(rest)}", stacklevel=2)
@@ -173,7 +232,8 @@ def Draw(
     colormap = Colormap()
     settings.colormap.apply(colormap)
     display = settings.display
-    if isinstance(obj, ngs.Mesh | ngs.Region):
+    draw_mesh = isinstance(obj, ngs.Mesh | ngs.Region | list)
+    if draw_mesh:
         mesh = obj
     if isinstance(obj, ngocc.TopoDS_Shape):
         obj = ngocc.OCCGeometry(obj)
@@ -181,28 +241,27 @@ def Draw(
         render_geo = renderer = GeometryRenderer(obj, clipping=clipping)
         render_objects.append(render_geo)
 
-    if mesh is not None:
-        dim = _manifold_dim(mesh)
-    else:
-        dim = 3
-
     if isinstance(obj, ngs.GridFunction):
         mesh = mesh or obj.space.mesh
 
-    if isinstance(obj, ngs.CoefficientFunction):
-        if mesh is None:
-            if isinstance(mesh, ngs.GridFunction):
-                mesh = mesh.space.mesh
-            else:
-                raise ValueError("If obj is a CoefficientFunction, mesh is required.")
+    if isinstance(obj, ngs.CoefficientFunction) and mesh is None:
+        raise ValueError("If obj is a CoefficientFunction, mesh is required.")
 
-    if mesh is not None:
+    dim = 3
+    if isinstance(mesh, list):
+        mesh, el2d, el3d = _region_selection(mesh)
+        mesh_data = MeshData(mesh, el2d, el3d)
+        dim = 3 if el3d is not None and el3d.any() else 2
+    elif mesh is not None:
         mesh_data = MeshData(mesh)
-        if display.wireframe:
-            render_objects.append(MeshWireframe2d(mesh_data, clipping=clipping))
+        dim = _manifold_dim(mesh)
 
-    if isinstance(obj, ngs.Mesh | ngs.Region) and display.surface:
-        render_objects.append(MeshElements2d(mesh_data, clipping=clipping))
+    if mesh is not None and display.wireframe:
+        render_objects.append(MeshWireframe2d(mesh_data, clipping=clipping))
+
+    if draw_mesh and display.surface:
+        region_colors = None if colors is None else _region_colors(mesh_data.ngs_mesh, colors)
+        render_objects.append(MeshElements2d(mesh_data, clipping=clipping, colors=region_colors))
 
     if isinstance(obj, ngs.CoefficientFunction):
         function_data = FunctionData(mesh_data, obj, order)

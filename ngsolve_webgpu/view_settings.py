@@ -214,8 +214,9 @@ def split_draw_kwargs(kwargs: dict, settings: ViewSettings | None = None):
 
     Understands ``ngsolve.webgui.Draw`` arguments (``settings``, ``min``, ``max``,
     ``autoscale``, ``euler_angles``, ``center``, ``radius``, ``clipping``, ``vectors``,
-    ``eval``, ``scale``, ``animate``, ``interpolate_multidim``, ``animate_complex``) and
-    ``isolines``, ``subdivision``. Returns ``(settings, remaining_kwargs)``.
+    ``eval``, ``scale``, ``animate``, ``interpolate_multidim``, ``animate_complex``,
+    ``draw_surf``, ``draw_vol``) and ``isolines``, ``subdivision``.
+    Returns ``(settings, remaining_kwargs)``.
     """
     s = settings.copy() if settings is not None else ViewSettings()
     rest = dict(kwargs)
@@ -272,6 +273,10 @@ def split_draw_kwargs(kwargs: dict, settings: ViewSettings | None = None):
         put("display", "isolines", int(iso or 0))
     if "subdivision" in rest:
         put("display", "subdivision", rest.pop("subdivision"))
+    if "draw_surf" in rest:
+        put("display", "surface", bool(rest.pop("draw_surf")))
+    if "draw_vol" in rest:
+        put("clipping", "function", bool(rest.pop("draw_vol")))
 
     if "eval" in rest:
         upd.setdefault("function", {}).update(_eval_settings(rest.pop("eval")))
