@@ -7,6 +7,7 @@ import warnings
 from dataclasses import dataclass, field
 
 from webgpu.view_settings import ClippingSettings as _ClippingSettings
+from webgpu.view_settings import ColormapSettings
 from webgpu.view_settings import ViewSettings as _ViewSettings
 
 
@@ -54,6 +55,7 @@ class DisplaySettings:
 
 @dataclass
 class ViewSettings(_ViewSettings):
+    colormap: ColormapSettings = field(default_factory=lambda: ColormapSettings(discrete=True))
     clipping: ClippingSettings = field(default_factory=ClippingSettings)
     function: FunctionSettings = field(default_factory=FunctionSettings)
     time: TimeSettings = field(default_factory=TimeSettings)
