@@ -61,6 +61,12 @@ def test_webgui_unsupported_warns():
         from_webgui_settings({"camera": {"mat": [1, 0, 0]}})
 
 
+def test_webgui_objects_names():
+    """Objects of webgui: built-in names map to sections, others are ``objects=`` overlays."""
+    out = from_webgui_settings({"Objects": {"Wireframe": False, "fieldlines": False}})
+    assert out == {"display": {"wireframe": False, "objects": {"fieldlines": False}}}
+
+
 def _webgui_keeps(p, n, dist, center):
     n = np.asarray(n, float) / np.linalg.norm(n)
     return np.dot(n, p - center) >= -dist

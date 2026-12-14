@@ -49,6 +49,7 @@ class DisplaySettings:
     subdivision: int | None = None  # None: automatic
     line_thickness: float | None = None
     regions: dict = field(default_factory=dict)  # region name -> visible
+    objects: dict = field(default_factory=dict)  # name of an ``objects=`` overlay -> visible
 
 
 @dataclass
@@ -164,8 +165,8 @@ def from_webgui_settings(settings: dict) -> dict:
             for name, visible in value.items():
                 if name in _WEBGUI_OBJECTS:
                     _set(out, *_WEBGUI_OBJECTS[name], bool(visible))
-                else:
-                    _ignored(f"Objects.{name}")
+                else:  # named overlay of the objects argument
+                    out.setdefault("display", {}).setdefault("objects", {})[name] = bool(visible)
         elif key == "eval":
             out.setdefault("function", {}).update(_eval_settings(value))
         else:

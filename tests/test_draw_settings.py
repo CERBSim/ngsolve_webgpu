@@ -406,7 +406,8 @@ def test_panel_setting_paths(webgpu_env, cube):
         g.Set(k * ngs.x)
         gf.AddMultiDimComponent(g.vec)
     paths = []
-    for obj, kw in ((ngs.CF((ngs.x, 1j * ngs.y, ngs.z)), dict(vectors=True, isolines=5, clipping=True)),
+    for obj, kw in ((ngs.CF((ngs.x, 1j * ngs.y, ngs.z)), dict(vectors=True, isolines=5, clipping=True,
+                         objects=[{"type": "points", "position": [0, 0, 0], "name": "p"}])),
                     (gf, {})):
         for i in capture_scene(_draw(webgpu_env, obj, cube, **kw)).interactions:
             if i.type == "time_animation":
@@ -418,3 +419,22 @@ def test_panel_setting_paths(webgpu_env, cube):
         section = getattr(ViewSettings(), keys[0])
         assert keys[1] in {f.name for f in dataclasses.fields(section)}, path
         assert len(keys) == 2 or isinstance(getattr(section, keys[1]), dict), path
+
+
+def test_objects(webgpu_env, square):
+    """webgui ``objects=`` overlays: points, lines, text and field lines; a named one hidden
+    via settings."""
+    import ngsolve as ngs
+    from ngsolve.webgui import FieldLines
+
+    np.random.seed(0)  # FieldLines picks random start points
+    fieldlines = FieldLines(ngs.CF((0.5 - ngs.y, ngs.x - 0.5, 0)), square.Materials(".*"), num_lines=10,
+                            length=0.5, thickness=0.01)
+    objects = [fieldlines,
+        {"type": "points", "position": [0, 0, 0, 1, 1, 0], "color": "red", "size": 20},
+        {"type": "lines", "position": [0, 1, 0, 1, 0, 0], "color": 0x0000FF, "width": 4},
+        {"type": "text", "text": "A", "position": [0.5, 0.5, 0]},
+        {"type": "lines", "position": [0, 0, 0, 1, 1, 0], "color": "green", "name": "diag"},
+    ]
+    scene = _draw(webgpu_env, square, objects=objects, settings={"Objects": {"diag": False}})
+    webgpu_env.assert_matches_baseline(scene, "objects.png")

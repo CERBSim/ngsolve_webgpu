@@ -236,6 +236,7 @@ def _build(obj, mesh, order, deformation, contact, kwargs, stacklevel=3):
     settings, rest = split_draw_kwargs(kwargs)
     vector_options = rest.pop("vectors", {})
     colors = rest.pop("colors", None)
+    objects = rest.pop("objects", None) or []
     contact_options = {k: rest.pop(k) for k in ("thickness", "color") if contact and k in rest}
     if rest:
         warnings.warn(f"Draw: ignoring unsupported arguments {sorted(rest)}", stacklevel=stacklevel)
@@ -339,6 +340,13 @@ def _build(obj, mesh, order, deformation, contact, kwargs, stacklevel=3):
         from .contact import ContactPairs
 
         render_objects.append(ContactPairs(mesh, contact, **contact_options))
+
+    if objects:
+        from .objects import webgui_objects
+
+        fs = settings.function
+        phase = fs.phase - (np.pi / 2 if fs.complex_mode == "imag" else 0.0)
+        render_objects += webgui_objects(objects, display.objects, colormap, clipping, phase)
 
     if settings.view.gizmo:
         from webgpu.gizmo import CoordinateAxes
@@ -553,6 +561,10 @@ def Draw(
 
     filename : str
         Also write the scene as standalone HTML page to this file.
+
+    objects : list
+        Overlays as in ``ngsolve.webgui.Draw``: dicts of type ``points``, ``lines`` or
+        ``text``, see ``ngsolve_webgpu.objects``.
 
     The viewing arguments of ``ngsolve.webgui.Draw`` are accepted as well, e.g. ``min``,
     ``max``, ``autoscale``, ``euler_angles``, ``center``, ``radius``, ``clipping``
