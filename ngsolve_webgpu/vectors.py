@@ -200,8 +200,7 @@ class VectorRenderer(ShapeRenderer):
         return bindings
 
     def allocate_buffers(self):
-        import os
-        export_extra = BufferUsage.COPY_SRC if os.environ.get("WEBGPU_EXPORTING") else 0
+        export_extra = BufferUsage.COPY_SRC  # scene export reads the buffers back
         is_complex = self.function_data.cf.is_complex
         names = ["positions", "directions", "values"]
         if is_complex:
@@ -295,8 +294,7 @@ class VectorRenderer(ShapeRenderer):
         total = n * nc
 
         # Allocate expanded buffers
-        import os
-        export_extra = BufferUsage.COPY_SRC if os.environ.get("WEBGPU_EXPORTING") else 0
+        export_extra = BufferUsage.COPY_SRC  # scene export reads the buffers back
         for name in ["positions", "directions", "directions_imag", "values"]:
             size = 4 * total if name == "values" else 3 * 4 * total
             self._expanded_buffers[name] = create_buffer(

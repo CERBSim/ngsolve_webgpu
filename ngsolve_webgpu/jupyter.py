@@ -290,6 +290,7 @@ def _build(obj, mesh, order, deformation, contact, kwargs, stacklevel=3):
 
     if deformation is True:
         deformation = _self_deformation(obj, mesh_data)
+    deformation_gf = deformation
     if deformation is not None and deformation is not False:
         if deformation.dim < 3:
             deformation = ngs.CF((deformation, *[0.0] * (3 - deformation.dim)))
@@ -304,9 +305,44 @@ def _build(obj, mesh, order, deformation, contact, kwargs, stacklevel=3):
 
         render_objects.append(ContactPairs(mesh, contact, **contact_options))
 
+    animation = _multidim_animation(obj, deformation_gf, mesh_data if mesh is not None else None,
+                                    render_objects, settings, colormap)
+    if animation is not None:
+        render_objects.append(animation)  # last: frames see what the others evaluate
+
     pmin, pmax = max_bounding_box([o.get_bounding_box() for o in render_objects])
     settings.clipping.apply(clipping, 0.5 * (np.asarray(pmin) + np.asarray(pmax)))
     return render_objects, settings, pmin, pmax
+
+
+def _is_multidim(gf):
+    return isinstance(gf, ngs.GridFunction) and len(gf.vecs) > 1
+
+
+def _multidim_animation(obj, deformation, mesh_data, render_objects, settings, colormap):
+    """Time animation over the vecs of multidim GridFunctions (drawn field, deformation)."""
+    from .animate import MultidimAnimation
+
+    entries, value_range = [], None
+    if _is_multidim(obj):
+        function_data = next(r.data for r in render_objects
+                             if isinstance(getattr(r, "data", None), FunctionData))
+        entries.append((function_data, obj))
+        renderer = next((r for r in render_objects if isinstance(r, IsolineRenderer)), None)
+        component = settings.function.component if function_data.num_components > 1 else 0
+
+        def value_range():
+            mode = renderer.gpu_objects.complex_settings.mode if renderer is not None else None
+            return function_data.value_range(component, mode)
+    if _is_multidim(deformation) and mesh_data is not None:
+        if entries and len(deformation.vecs) != len(obj.vecs):
+            warnings.warn("Draw: multidim deformation and function differ in length, "
+                          "deformation is not animated", stacklevel=4)
+        else:
+            entries.append((mesh_data.deformation_data, deformation))
+    if not entries:
+        return None
+    return MultidimAnimation(entries, settings.time, colormap, value_range)
 
 
 class NGSolveScene(Scene):

@@ -31,7 +31,7 @@ class TimeSettings:
 
     t: float = 0.0
     animate: bool = False
-    speed: float = 1.0
+    speed: float = 2.0  # frames per second
     interpolate: bool = False
     loop: bool = True
 

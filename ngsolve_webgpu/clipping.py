@@ -314,7 +314,7 @@ class ClippingCF(Renderer):
             )
         if self.cut_trigs is None:
             self.cut_trigs = self.device.createBuffer(
-                size=64, usage=BufferUsage.STORAGE, label="cut_trigs"
+                size=64, usage=BufferUsage.STORAGE | BufferUsage.COPY_SRC, label="cut_trigs"
             )
         self.n_instances = 1
         self._original_n_instances = 1
@@ -352,7 +352,7 @@ class ClippingCF(Renderer):
         min_size = 64
         if self.cut_trigs is None or self.cut_trigs.size < min_size:
             self.cut_trigs = self.device.createBuffer(
-                size=min_size, usage=BufferUsage.STORAGE, label="cut_trigs"
+                size=min_size, usage=BufferUsage.STORAGE | BufferUsage.COPY_SRC, label="cut_trigs"
             )
 
         fill_bindings = self.get_bindings(compute=True)
@@ -369,7 +369,8 @@ class ClippingCF(Renderer):
         if not hasattr(self, '_indirect_buffer') or self._indirect_buffer is None:
             self._indirect_buffer = self.device.createBuffer(
                 size=16,
-                usage=BufferUsage.INDIRECT | BufferUsage.STORAGE | BufferUsage.COPY_DST,
+                usage=BufferUsage.INDIRECT | BufferUsage.STORAGE | BufferUsage.COPY_DST
+                | BufferUsage.COPY_SRC,
                 label="clip_indirect",
             )
         indirect_buf_id = buffer_registry.register_buffer(self._indirect_buffer, "indirect")
