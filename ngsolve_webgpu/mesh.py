@@ -1255,6 +1255,7 @@ class MeshSegments(Renderer):
         self._thickness_uniform: Buffer | None = None
         self._user_colors = colors
         self._n_colors = 0
+        self._key = None
         self._highlight_uniforms = HighlightUniforms(owner_id=self._id)
 
     def get_bounding_box(self):
@@ -1282,6 +1283,16 @@ class MeshSegments(Renderer):
         self.clipping.update(options)
         self.data.update(options)
 
+        deformation = self.data.deformation_data
+        # rebuilding the buffers every frame costs several ms
+        key = (self.data.mesh_buffers._last_mesh_timestamp, self.data.subdivision,
+               self.data.curvature_data is not None, deformation, getattr(deformation, "_timestamp", None),
+               self.thickness, self.line_width)
+        if key == self._key and not self.needs_update:
+            return
+        self._key = key
+        self._timestamp = options.timestamp
+
         mesh = self.data.mesh
         vertices = self.data.elements["vertices"]
 
@@ -1308,7 +1319,6 @@ class MeshSegments(Renderer):
 
         subdivision = self.data.subdivision or 1
         curved = self.data.curvature_data is not None and subdivision > 1
-        deformation = self.data.deformation_data
         displacement = None
 
         if curved or deformation is not None:
