@@ -112,7 +112,7 @@ class IsolineSettings(BaseRenderer):
         self._sync_uniform()
 
 
-def _isoline_export_interactions(uniform, buffer_registry, label="Isolines"):
+def _isoline_export_interactions(uniform, buffer_registry, label="Display/Isolines"):
     """Build export GUI interactions for isoline controls."""
     from webgpu.export.gui import gui_interaction, Checkbox, Slider, Write, Target
 
@@ -130,11 +130,12 @@ def _isoline_export_interactions(uniform, buffer_registry, label="Isolines"):
     return [gui_interaction(
         label,
         [
-            Checkbox(var="enabled", name="Enabled", default=uniform.n_lines > 0),
+            Checkbox(var="enabled", name="Enabled", default=uniform.n_lines > 0,
+                     setting="display.isolines", setting_expr="enabled ? Math.round(count) : 0"),
             Slider(var="count", name="Count", default=float(uniform.n_lines),
                    min=0.0, max=50.0, step=1.0),
             Slider(var="thickness", name="Thickness", default=float(uniform.thickness),
-                   min=0.5, max=5.0, step=0.1),
+                   min=0.5, max=5.0, step=0.1, setting="display.isoline_thickness"),
         ],
         [
             Write(targets=[Target(buf_id, offset=0, dtype="u32")],
@@ -157,6 +158,7 @@ from .cf import CFRenderer
 
 
 class IsolineRenderer(CFRenderer):
+    isoline_gui = True  # Isolines controls in the panel
     """Renderer that draws only isolines (no filled color).
 
     Use this to overlay isolines of one function over a different visualization.
@@ -240,15 +242,17 @@ class IsolineRenderer(CFRenderer):
 
     def get_export_interactions(self, options, buffer_registry):
         out = list(super().get_export_interactions(options, buffer_registry))
-        out += _isoline_export_interactions(
-            self.gpu_objects.isolines.uniform, buffer_registry
-        )
+        if self.isoline_gui:
+            out += _isoline_export_interactions(
+                self.gpu_objects.isolines.uniform, buffer_registry
+            )
         return out
 
 from .clipping import ClippingCF
 
 
 class ClippingIsolineRenderer(ClippingCF):
+    isoline_gui = True
     """Clipping-plane renderer that draws only isolines.
 
     Same as IsolineRenderer but for the clipping plane cross-section in 3D.
@@ -310,7 +314,8 @@ class ClippingIsolineRenderer(ClippingCF):
 
     def get_export_interactions(self, options, buffer_registry):
         out = list(super().get_export_interactions(options, buffer_registry))
-        out += _isoline_export_interactions(
-            self.gpu_objects.isolines.uniform, buffer_registry
-        )
+        if self.isoline_gui:
+            out += _isoline_export_interactions(
+                self.gpu_objects.isolines.uniform, buffer_registry
+            )
         return out

@@ -262,3 +262,40 @@ class RegionState:
         if self.hidden & set(self.materials):
             return True
         return any(self.overrides.get(n) is False for n in self.boundaries)
+
+
+def region_export_interactions(rv, registry):
+    """Display/Regions folder: a checkbox per material and, on 3D meshes, per boundary
+    (unchecked: hidden, checked: drawn if an adjacent material is). Rewrites the alphas of
+    ``rv`` (with ``rv.state`` a :class:`RegionState`) in the engine."""
+    from webgpu.export.gui import Checkbox, Separator, Target, Write, gui_interaction
+
+    state = rv.state
+    try:
+        buf_id = registry.get_id(rv.buffer)
+    except KeyError:
+        return []
+    mats, bnds = state.unique_materials, state.unique_boundaries
+    # unchecked: hidden, checked: automatic
+    controls = [Checkbox(var=f"m{i}", name=n, default=state.material_visible(n),
+                         setting=["display", "regions", n], setting_expr=f"m{i} ? null : false")
+                for i, n in enumerate(mats)]
+    if bnds:
+        controls.append(Separator(var="_sep"))
+        controls += [Checkbox(var=f"b{i}", name=n, default=state.overrides.get(n) is not False,
+                              setting=["display", "regions", n], setting_expr=f"b{i} ? null : false")
+                     for i, n in enumerate(bnds)]
+    vol = [f"m{mats.index(n)}" for n in state.materials]
+    if state.dim == 3:
+        surf = []
+        for n, doms in zip(state.boundaries, state.fd_doms):
+            adj = [vol[d - 1] for d in doms if 1 <= d <= len(vol)]
+            surf.append(f"b{bnds.index(n)} && ({' || '.join(adj) or 'true'})")
+    else:
+        surf = vol
+    alphas = ", ".join(f"({e}) ? 1 : 0" for e in vol + surf)
+    # after the header of 4 u32 (see module docstring)
+    return [gui_interaction(
+        "Display/Regions", controls,
+        [Write(targets=[Target(buf_id, offset=16)], expr=f"new Float32Array([{alphas}])", trigger="*")],
+    )]

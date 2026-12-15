@@ -362,6 +362,37 @@ fn fragmentWireframe2d(input: VertexOutput2d) -> @location(0) vec4<f32> {
   return lightCalcColor(input.p, input.n, u_mesh_color);
 }
 
+fn lexLess(a: vec3f, b: vec3f) -> bool {
+    if (a.x != b.x) { return a.x < b.x; }
+    if (a.y != b.y) { return a.y < b.y; }
+    return a.z < b.z;
+}
+
+// Position of grid point ij / n. Points on a triangle edge are evaluated in a canonical corner
+// order, so neighbouring elements produce the same position and no cracks open between them.
+fn elementPosGrid(tri: Triangle, ij: vec2u, n: u32, lam: vec2f) -> vec3f {
+    if (tri.npElement != 3u) {
+        return elementPos(tri, lam);
+    }
+    let w = vec3u(ij.x, ij.y, n - ij.x - ij.y);
+    for (var k = 0u; k < 3u; k++) {
+        if (w[k] == n) { return tri.p[k]; }
+    }
+    for (var k = 0u; k < 3u; k++) {
+        if (w[k] == 0u) {
+            var a = (k + 1u) % 3u;
+            var b = (k + 2u) % 3u;
+            if (lexLess(tri.p[b], tri.p[a])) {
+                let tmp = a;
+                a = b;
+                b = tmp;
+            }
+            return tri.p[a] + (f32(w[b]) / f32(n)) * (tri.p[b] - tri.p[a]);
+        }
+    }
+    return elementPos(tri, lam);
+}
+
 fn calcTrig(tri: Triangle, vertexId: u32, instanceId: u32, rawInstanceId: u32)
   -> VertexOutput2d {
     let p = tri.p;
@@ -395,21 +426,22 @@ fn calcTrig(tri: Triangle, vertexId: u32, instanceId: u32, rawInstanceId: u32)
           normal = cross(t[0], t[1]);
         }
     } else {
-        var subTrigId: u32 = vertexId / 3u;
-        var ix = subTrigId % subdivision;
-        var iy = subTrigId / subdivision;
-        lam += h * vec2f(f32(ix), f32(iy));
-        if ix + iy >= subdivision {
-            lam[0] = 1.0 - lam[0];
-            lam[1] = 1.0 - lam[1];
+        // integer grid point, so sub-triangles sharing a point get bit-identical positions
+        let subTrigId: u32 = vertexId / 3u;
+        var ij = vec2u(subTrigId % subdivision, subTrigId / subdivision);
+        let flip = ij.x + ij.y >= subdivision;
+        ij += vec2u(round(lam * f32(subdivision)));
+        if flip {
+            ij = vec2u(subdivision) - ij;
         }
+        lam = vec2f(ij) / f32(subdivision);
 
         var pos_and_gradients = mat3x3<f32>(vec3f(0.0), vec3f(0.0), vec3f(0.0));
         if ((mesh.is_curved & 1u) != 0u) {
             pos_and_gradients = evalTrigVec3Grad(&mesh.data, instanceId, lam, mesh.offset_curvature_2d);
         } else {
             let t = elementTangents(tri, lam);
-            pos_and_gradients = mat3x3<f32>(elementPos(tri, lam), t[0], t[1]);
+            pos_and_gradients = mat3x3<f32>(elementPosGrid(tri, ij, subdivision, lam), t[0], t[1]);
         }
         if (u_deformation_values_2d[0] != -1.) {
           pos_and_gradients += u_deformation_scale * evalTrigVec3GradComplex(&u_deformation_values_2d, instanceId, lam, 0u);

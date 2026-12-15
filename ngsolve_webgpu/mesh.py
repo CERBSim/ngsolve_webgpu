@@ -354,9 +354,23 @@ class MeshBuffers:
         """Numbers of the drawn 2D (``dim`` 2) or 3D elements among all of the
         mesh, None if all are drawn."""
         if dim == 3:
-            if self.el3d_bitarray is None:
-                return None
-            return np.flatnonzero(np.array(self.el3d_bitarray, dtype=bool))
+            numbers = None
+            if self.el3d_bitarray is not None:
+                numbers = np.flatnonzero(np.array(self.el3d_bitarray, dtype=bool))
+            if self.on_region:
+                # same elements as the CF evaluation on the region
+                import ngsolve as ngs
+
+                region = self.reg_or_mesh
+                index = self.mesh.Elements3D().NumPy()["index"]
+                if numbers is not None:
+                    index = index[numbers]
+                if region.VB() == ngs.VOL and region.mesh.dim == 3:
+                    keep = np.isin(index, np.flatnonzero(region.Mask()) + 1)
+                else:
+                    keep = np.zeros(len(index), dtype=bool)
+                numbers = (np.arange(len(keep)) if numbers is None else numbers)[keep]
+            return numbers
         numbers = None
         if self.el2d_bitarray is not None:
             numbers = np.flatnonzero(np.array(self.el2d_bitarray, dtype=bool))
@@ -377,6 +391,7 @@ class MeshBuffers:
         """Update GPU data on next render call"""
         self._last_mesh_timestamp = -1
         self._timestamp = -1
+        self._selection_bbox = None
 
     @property
     def needs_update(self):
@@ -703,9 +718,27 @@ class MeshBuffers:
             flat_coeffs = np.concatenate(all_coeffs).astype(np.float32).view(np.int32)
             self.curvature_3d_data = np.concatenate([header, lookup, flat_coeffs])
 
+    def _selected_elements(self, dim):
+        els = (self.mesh.Elements2D() if dim == 2 else self.mesh.Elements3D()).NumPy()
+        numbers = self.element_numbers(dim)
+        return els if numbers is None else els[numbers]
+
     def get_bounding_box(self):
         pmin, pmax = self.mesh.bounding_box
-        return ([pmin[0], pmin[1], pmin[2]], [pmax[0], pmax[1], pmax[2]])
+        pmin, pmax = [pmin[0], pmin[1], pmin[2]], [pmax[0], pmax[1], pmax[2]]
+        if not (self.on_region or self.el2d_bitarray is not None or self.el3d_bitarray is not None):
+            return pmin, pmax
+        if getattr(self, "_selection_bbox", None) is None:
+            # vertices of the drawn elements only
+            nodes = [els["nodes"][els["nodes"] >= POINTINDEX_BASE] for els in
+                     (self._selected_elements(2), self._selected_elements(3))]
+            nodes = np.unique(np.concatenate(nodes)) - POINTINDEX_BASE
+            if len(nodes) == 0:
+                return pmin, pmax
+            pts = self.mesh.Coordinates()[nodes]
+            pts = np.pad(pts, ((0, 0), (0, 3 - pts.shape[1])))
+            self._selection_bbox = list(pts.min(axis=0)), list(pts.max(axis=0))
+        return self._selection_bbox
 
     def get_buffers(self):
         with self._update_lock:
@@ -1003,11 +1036,13 @@ class MeshData:
         return {}
 
 class BaseMeshElements2d(Renderer):
+    _display_toggle = None  # (var, name) of the on/off checkbox in the Display folder
     depthBias: int = 1
     depthBiasSlopeScale: float = 1.0
     vertex_entry_point: str = "vertexTrigP1Indexed"
     fragment_entry_point: str = "fragment2dElement"
     color = (0, 1, 0, 1)
+    _vertex_count_expr = "3 * subdivision * subdivision"
 
     def __init__(self, data: MeshData, label="MeshElements2d", clipping=None, symmetry=None):
         super().__init__(label=label)
@@ -1078,8 +1113,75 @@ class BaseMeshElements2d(Renderer):
     def get_shader_code(self):
         return read_shader_file("ngsolve/mesh/render.wgsl")
 
+    def get_export_interactions(self, options, buffer_registry):
+        out = list(super().get_export_interactions(options, buffer_registry))
+        mesh_data = getattr(self.data, "mesh_data", self.data)
+        out += _deformation_scale_interactions(mesh_data, buffer_registry)
+        out += _subdivision_interactions(self, buffer_registry)
+        if self._display_toggle is not None:
+            out += _display_toggle_interactions(self, *self._display_toggle)
+        rv = self.region_visibility
+        if rv is not None and getattr(rv, "state", None) is not None:
+            from .region_visibility import region_export_interactions
+
+            out += region_export_interactions(rv, buffer_registry)
+        return out
+
+
+def _subdivision_interactions(renderer, buffer_registry):
+    """View folder slider for the subdivision uniform, resizing the draw of *renderer*."""
+    from webgpu.export.gui import Slider, Target, Write, gui_interaction
+
+    buf = renderer._buffers.get("subdivision")
+    try:
+        buf_id = buffer_registry.get_id(buf)
+    except KeyError:
+        return []
+    ids = [f"render_{renderer._id}", f"render_{renderer._id}_transparent"]
+    return [gui_interaction(
+        "View", [Slider("subdivision", "Subdivision", default=int(renderer.subdivision), min=1, max=20, step=1,
+                        setting="display.subdivision")],
+        [Write([Target(buf_id, 0, "u32")], expr="subdivision", trigger="subdivision"),
+         Write([Target(i, dtype="vertex_count") for i in ids], expr=renderer._vertex_count_expr,
+               trigger="subdivision")],
+    )]
+
+
+def _display_toggle_interactions(renderer, var, name):
+    """Display folder checkbox switching the render passes of *renderer*."""
+    from webgpu.export.gui import Checkbox, Target, Write, gui_interaction
+
+    ids = [f"render_{renderer._id}", f"render_{renderer._id}_transparent"]
+    return [gui_interaction(
+        "Display", [Checkbox(var=var, name=name, default=True, setting=f"display.{var}")],
+        [Write(targets=[Target(i, dtype="pass_enable") for i in ids],
+               expr=f"{var} ? 1 : 0", trigger=var)],
+    )]
+
+
+def _deformation_scale_interactions(mesh_data, buffer_registry):
+    """Slider for the deformation scale uniform shared by all views of *mesh_data*."""
+    from webgpu.export.gui import Slider, Target, Write, gui_interaction
+
+    buf = getattr(mesh_data, "_scale_buffer", None)
+    if mesh_data.deformation_data is None or buf is None:
+        return []
+    try:
+        buf_id = buffer_registry.get_id(buf)
+    except KeyError:
+        return []
+    value = float(mesh_data.deformation_scale)
+    vmax = getattr(mesh_data, "deformation_scale_max", None) or max(2 * value, 1.0)
+    return [gui_interaction(
+        "Function",
+        [Slider("scale", "Deformation", default=value, min=0.0, max=float(vmax), step=vmax / 1000,
+                setting="function.deformation_scale")],
+        [Write([Target(buf_id, 0, "f32")], expr="scale", trigger="scale")],
+    )]
+
 
 class MeshElements2d(BaseMeshElements2d):
+    _display_toggle = ("surface", "Surface")
     fragment_entry_point = "fragment2dElement"
     select_entry_point: str = "select2dElement"
 
@@ -1118,12 +1220,14 @@ class MeshElements2d(BaseMeshElements2d):
 
 
 class MeshWireframe2d(BaseMeshElements2d):
+    _display_toggle = ("wireframe", "Wireframe")
     depthBias: int = 0
     depthBiasSlopeScale: float = 0.0
     topology: PrimitiveTopology = PrimitiveTopology.line_strip
     color = (0, 0, 0, 1)
     fragment_entry_point: str = "fragmentWireframe2d"
     vertex_entry_point: str = "vertexWireframe2d"
+    _vertex_count_expr = "3 * subdivision + 1"
 
     def update(self, options: RenderOptions):
         super().update(options)
@@ -1146,10 +1250,12 @@ class MeshSegments(Renderer):
         self.data = data
         self.clipping = clipping or Clipping()
         self.thickness = 0.005
+        self.line_width = None  # in pixels, overrides thickness
         self._buffers: dict[str, Buffer] = {}
         self._thickness_uniform: Buffer | None = None
         self._user_colors = colors
         self._n_colors = 0
+        self._key = None
         self._highlight_uniforms = HighlightUniforms(owner_id=self._id)
 
     def get_bounding_box(self):
@@ -1177,6 +1283,16 @@ class MeshSegments(Renderer):
         self.clipping.update(options)
         self.data.update(options)
 
+        deformation = self.data.deformation_data
+        # rebuilding the buffers every frame costs several ms
+        key = (self.data.mesh_buffers._last_mesh_timestamp, self.data.subdivision,
+               self.data.curvature_data is not None, deformation, getattr(deformation, "_timestamp", None),
+               self.thickness, self.line_width)
+        if key == self._key and not self.needs_update:
+            return
+        self._key = key
+        self._timestamp = options.timestamp
+
         mesh = self.data.mesh
         vertices = self.data.elements["vertices"]
 
@@ -1188,6 +1304,7 @@ class MeshSegments(Renderer):
         if len(segs) == 0:
             self.n_instances = 0
             self._buffers = {}
+            self.active = False  # nothing to draw, no pipeline
             return
 
         # build segment endpoint coordinates
@@ -1201,48 +1318,53 @@ class MeshSegments(Renderer):
         colors = self._color_array()
 
         subdivision = self.data.subdivision or 1
+        curved = self.data.curvature_data is not None and subdivision > 1
+        displacement = None
 
-        if self.data.curvature_data is not None and subdivision > 1:
-            # Curved: evaluate geometry on 1D elements at subdivided points
+        if curved or deformation is not None:
+            # evaluate on 1D elements at subdivided points, consecutive pairs are the drawn segments
             import ngsolve as ngs
 
-            n_pts = subdivision + 1
-            ref_pts = [[i / subdivision] for i in range(n_pts)]
-            rule = ngs.IntegrationRule(ref_pts, [0] * n_pts)
+            n = subdivision if curved else 1
+            rule = ngs.IntegrationRule([[i / n] for i in range(n + 1)], [0] * (n + 1))
 
             ngs_mesh = self.data.ngs_mesh
             if ngs_mesh.dim == 3:
                 region = ngs_mesh.Boundaries(".*").Boundaries()
             else:
                 region = ngs_mesh.Boundaries(".*")
-
-            cf = ngs.CF((ngs.x, ngs.y, ngs.z))
             pts = ngs_mesh.MapToAllElements({ngs.ET.SEGM: rule}, region)
-            pmat = cf(pts).reshape(-1, n_pts, 3)  # (n_segs, n_pts, 3)
 
-            # Build sub-segments: consecutive point pairs
-            p1 = pmat[:, :-1, :]  # (n_segs, subdivision, 3)
-            p2 = pmat[:, 1:, :]   # (n_segs, subdivision, 3)
-            seg_coords = np.concatenate([p1, p2], axis=2).reshape(-1, 6).astype(np.float32)
+            def pairs(values):
+                v = np.real(values).reshape(-1, n + 1, 3)
+                return np.concatenate([v[:, :-1], v[:, 1:]], axis=2).reshape(-1, 6).astype(np.float32)
 
-            # Repeat edge_indices for each sub-segment
-            edge_indices = np.repeat(edge_indices, subdivision)
+            if curved:
+                seg_coords = pairs(ngs.CF((ngs.x, ngs.y, ngs.z))(pts))
+                edge_indices = np.repeat(edge_indices, n)
+            if deformation is not None:
+                try:
+                    displacement = pairs(deformation.cf(pts))
+                except Exception:
+                    displacement = None
 
+        # assigned at once, an export may read the buffers during an update
+        buffers = {
+            "vertices": buffer_from_array(seg_coords.flatten(), label="mesh_segments_vertices"),
+            "colors": buffer_from_array(colors.flatten(), label="mesh_segments_colors"),
+            "index": buffer_from_array(edge_indices.astype(np.uint32), label="mesh_segments_indices"),
+        }
+        if displacement is not None:
+            buffers["displacement"] = buffer_from_array(
+                displacement.flatten(), label="mesh_segments_displacement"
+            )
+            buffers["deformation_scale"] = self.data.get_buffers()["deformation_scale"]
+        self._buffers = buffers
         self.n_instances = seg_coords.shape[0]
-
-        self._buffers = {}
-        self._buffers["vertices"] = buffer_from_array(
-            seg_coords.flatten(), label="mesh_segments_vertices"
-        )
-        self._buffers["colors"] = buffer_from_array(
-            colors.flatten(), label="mesh_segments_colors"
-        )
-        self._buffers["index"] = buffer_from_array(
-            edge_indices.astype(np.uint32), label="mesh_segments_indices"
-        )
+        self.shader_defines = {"DEFORMATION": 1} if displacement is not None else {}
 
         self._thickness_uniform = uniform_from_array(
-            np.array([self.thickness, 0.0, 0.0, 0.0], dtype=np.float32),
+            np.array([self.thickness, self.line_width or 0.0, 0.0, 0.0], dtype=np.float32),
             label="mesh_segments_thickness",
             reuse=self._thickness_uniform,
         )
@@ -1259,7 +1381,24 @@ class MeshSegments(Renderer):
             UniformBinding(92, self._thickness_uniform),
             BufferBinding(93, self._buffers["index"]),
             *self._highlight_uniforms.get_bindings(),
+            *([BufferBinding(95, self._buffers["displacement"]),
+               UniformBinding(96, self._buffers["deformation_scale"])]
+              if "displacement" in self._buffers else []),
         ]
+
+    def get_export_interactions(self, options, buffer_registry):
+        from webgpu.export.gui import Slider, Target, Write, gui_interaction
+
+        out = list(super().get_export_interactions(options, buffer_registry))
+        out += _display_toggle_interactions(self, "edges", "Edges")
+        if self.line_width is not None and self._thickness_uniform is not None:
+            out.append(gui_interaction(
+                "View", [Slider("line_width", "Line width", default=float(self.line_width), min=0.5, max=10,
+                                step=0.5, setting="display.line_thickness")],
+                [Write([Target(buffer_registry.get_id(self._thickness_uniform), 4, "f32")],
+                       expr="line_width", trigger="line_width")],
+            ))
+        return out
 
 
 class El3dUniform(UniformBase):

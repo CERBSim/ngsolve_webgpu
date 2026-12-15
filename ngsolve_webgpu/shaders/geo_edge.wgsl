@@ -15,6 +15,11 @@ struct LineWidth { ndc: f32, px: f32, pick_px: f32, pad: f32 };
 // drawn width factor per index
 @group(0) @binding(94) var<storage> u_width_scale: array<f32>;
 #endif WIDTH_SCALE
+#ifdef DEFORMATION
+// per segment displacement of both end points, scaled like the mesh deformation
+@group(0) @binding(95) var<storage> u_displacement: array<f32>;
+@group(0) @binding(96) var<uniform> u_displacement_scale: f32;
+#endif DEFORMATION
 
 const EDGE_DEPTH_OFFSET: f32 = 2.0e-4;
 
@@ -42,6 +47,14 @@ fn vertex_main(@builtin(vertex_index) vertId: u32,
   var p2 = vec3f(u_vertices[instanceId * 6 + 3],
                  u_vertices[instanceId * 6 + 4],
                  u_vertices[instanceId * 6 + 5]);
+#ifdef DEFORMATION
+  p1 += u_displacement_scale * vec3f(u_displacement[instanceId * 6],
+                                     u_displacement[instanceId * 6 + 1],
+                                     u_displacement[instanceId * 6 + 2]);
+  p2 += u_displacement_scale * vec3f(u_displacement[instanceId * 6 + 3],
+                                     u_displacement[instanceId * 6 + 4],
+                                     u_displacement[instanceId * 6 + 5]);
+#endif DEFORMATION
 #ifdef SYMMETRY
   p1 = symApplyPosition(p1, instanceId_);
   p2 = symApplyPosition(p2, instanceId_);

@@ -12,6 +12,7 @@ from webgpu.webgpu_api import *
 import numpy as np
 
 from .cf import FunctionData, FunctionSettings, ComplexSettings, PhaseAnimation, _complex_phase_export_interactions
+from .cf import _colormap_range_interactions
 from .cf import Binding as CFBinding
 from .cf import _bind_component_param
 
@@ -101,6 +102,11 @@ class ClippingCF(Renderer):
         self._active = value
 
     @property
+    def exportable(self):
+        # the plane can be switched on in the engine, the compute skips while it is off
+        return self._active
+
+    @property
     def colormap(self):
         return self.gpu_objects.colormap
 
@@ -146,10 +152,9 @@ class ClippingCF(Renderer):
 
         self._buffers = self.data.get_buffers()
         if self.gpu_objects.colormap.autoscale:
-            component = self.gpu_objects.settings.component
             self.gpu_objects.colormap.widen_range(
-                self.data.minval[component + 1],
-                self.data.maxval[component + 1],
+                *self.data.value_range(self.gpu_objects.settings.component,
+                                       self.gpu_objects.complex_settings.mode),
                 timestamp=options.timestamp,
             )
         self.gpu_objects.complex_settings.update(options)
@@ -237,14 +242,16 @@ class ClippingCF(Renderer):
             out += _complex_phase_export_interactions(
                 [(self.gpu_objects.complex_settings.uniform, True)],
                 buffer_registry,
+                state=self.gpu_objects.complex_settings,
             )
+        out += _colormap_range_interactions(self.data, self.gpu_objects.colormap)
         # Toggle the clipping function render pass on/off.
         out.append(gui_interaction(
-            "Clipping Function",
-            [Checkbox(var="enabled", name="Enabled", default=True)],
+            "Clipping",
+            [Checkbox(var="show_function", name="Function", default=True, setting="clipping.function")],
             [Write(
                 targets=[Target(f"render_{self._id}", dtype="pass_enable")],
-                expr="enabled ? 1 : 0", trigger="enabled",
+                expr="show_function ? 1 : 0", trigger="show_function",
             )],
         ))
         return out
@@ -314,7 +321,7 @@ class ClippingCF(Renderer):
             )
         if self.cut_trigs is None:
             self.cut_trigs = self.device.createBuffer(
-                size=64, usage=BufferUsage.STORAGE, label="cut_trigs"
+                size=64, usage=BufferUsage.STORAGE | BufferUsage.COPY_SRC, label="cut_trigs"
             )
         self.n_instances = 1
         self._original_n_instances = 1
@@ -352,7 +359,7 @@ class ClippingCF(Renderer):
         min_size = 64
         if self.cut_trigs is None or self.cut_trigs.size < min_size:
             self.cut_trigs = self.device.createBuffer(
-                size=min_size, usage=BufferUsage.STORAGE, label="cut_trigs"
+                size=min_size, usage=BufferUsage.STORAGE | BufferUsage.COPY_SRC, label="cut_trigs"
             )
 
         fill_bindings = self.get_bindings(compute=True)
@@ -369,7 +376,8 @@ class ClippingCF(Renderer):
         if not hasattr(self, '_indirect_buffer') or self._indirect_buffer is None:
             self._indirect_buffer = self.device.createBuffer(
                 size=16,
-                usage=BufferUsage.INDIRECT | BufferUsage.STORAGE | BufferUsage.COPY_DST,
+                usage=BufferUsage.INDIRECT | BufferUsage.STORAGE | BufferUsage.COPY_DST
+                | BufferUsage.COPY_SRC,
                 label="clip_indirect",
             )
         indirect_buf_id = buffer_registry.register_buffer(self._indirect_buffer, "indirect")

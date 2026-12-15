@@ -103,6 +103,9 @@ fn refineCutPoint(ei: u32, tet: Tetrahedron, true_map: u32, lam: array<vec3f, 4>
 
 @compute @workgroup_size(256)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+  if ((u_clipping.mode & 1u) == 0u) {
+    return;
+  }
 
   let offset_3d = mesh.offset_3d_data;
   let n_tets = bitcast<u32>(mesh.data[offset_3d + 0]) + bitcast<u32>(mesh.data[offset_3d + 2]) + 2 * bitcast<u32>(mesh.data[offset_3d + 3]) + 5*bitcast<u32>(mesh.data[offset_3d + 4]);
