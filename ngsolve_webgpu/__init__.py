@@ -8,7 +8,8 @@ from .mesh import (
     MeshIdentifications,
 )
 from .entity_numbers import EntityNumbers
-from .cf import FunctionData, CFRenderer
+from .cf import FunctionData, CFRenderer, FieldLinesCPU
+from .fieldlines import FieldLines
 from .facet_cf import FacetFunctionData, FacetCFRenderer, FacetCFRenderer3D
 from .pick import MeshPickResult, HighlightUniforms, GeoPickResult
 from .clipping import ClippingCF

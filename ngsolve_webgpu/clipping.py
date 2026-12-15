@@ -257,8 +257,12 @@ class ClippingCF(Renderer):
         return out
 
     def get_bindings(self, compute=False):
+        mesh_bindings = self.data.mesh_data.get_bindings()
+        if compute:
+            # 2d deformation is unused in the compute pass, save a storage buffer slot
+            mesh_bindings = [b for b in mesh_bindings if b.nr != MeshBinding.DEFORMATION_VALUES]
         bindings = [
-            *self.data.mesh_data.get_bindings(),
+            *mesh_bindings,
             UniformBinding(22, self.n_tets),
 
             # BufferBinding(MeshBinding.TET, self._buffers[ElType.TET]),

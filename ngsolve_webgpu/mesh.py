@@ -546,8 +546,7 @@ class MeshBuffers:
             rest_index = (
                 (els_np == 5) |
                 (els_np == 6) |
-                (els_np == 8) |
-                (els_np == 10)
+                (els_np == 8)
             )
             np_vals = els_np
 

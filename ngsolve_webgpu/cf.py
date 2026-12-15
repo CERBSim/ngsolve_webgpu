@@ -1375,7 +1375,9 @@ class VectorCFRenderer(VectorRenderer):
         ).T.reshape(-1)
 
 
-class FieldLines(ShapeRenderer):
+class FieldLinesCPU(ShapeRenderer):
+    """Fieldlines integrated on the CPU by netgen, also for 2d meshes."""
+
     def __init__(
         self,
         cf,
@@ -1439,3 +1441,7 @@ class FieldLines(ShapeRenderer):
         self.directions = self.directions - self.positions
         self.values = data["value"]
         super().update(options)
+
+
+# GPU fieldlines, imported last: fieldlines.py imports from this module
+from .fieldlines import FieldLines  # noqa: E402

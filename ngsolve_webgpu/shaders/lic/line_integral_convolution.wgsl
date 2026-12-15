@@ -10,6 +10,7 @@
 // render can fall back to the flat colour there.
 
 #import ngsolve/lic/common
+#import ngsolve/nan
 
 @group(0) @binding(41) var u_lic_field: texture_2d<f32>;
 // rgba8unorm (value, mask, 0, 0): filterable, so the JS engine's render-pass
@@ -109,8 +110,8 @@ fn lineIntegralConvolution(x: u32, y: u32) -> f32 {
         for (var k: u32 = 0u; k < kernel_length; k++) {
             let sample = flowAt(p);
             // Stop at the plane boundary or at a no-value (NaN) point so the
-            // streamline does not bleed past the data. NaN != NaN.
-            if (sample.w < 0.5 || sample.x != sample.x || sample.y != sample.y) {
+            // streamline does not bleed past the data.
+            if (sample.w < 0.5 || isNan(sample.x) || isNan(sample.y)) {
                 break;
             }
             var v = sample.xy;

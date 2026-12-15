@@ -22,6 +22,7 @@
 #import clipping
 #import ngsolve/clipping/common
 #import ngsolve/lic/common
+#import ngsolve/nan
 #import ngsolve/eval/trig
 #import ngsolve/mesh/utils
 #import ngsolve/region_visibility
@@ -154,8 +155,8 @@ fn evaluate_lic_field(@builtin(global_invocation_id) id: vec3<u32>) {
                     vv[2] = evalTet(&u_function_values_3d, tetId, 2, lamTet);
                 }
                 // No-value / NaN: drop the whole triangle so the LIC kernel stops
-                // here (the field stays mask = 0 from clear_field). NaN != NaN.
-                if (vv.x != vv.x || vv.y != vv.y || vv.z != vv.z) {
+                // here (the field stays mask = 0 from clear_field).
+                if (isNan3(vv)) {
                     bad = true;
                 }
                 // In-plane world flow: its UNIT screen-space direction (camera
@@ -279,7 +280,7 @@ fn evaluate_lic_field_surface(@builtin(global_invocation_id) id: vec3<u32>) {
         for (var k = 0u; k < 3u; k++) {
             let vv = evalTrigVec3ReIm(&u_function_values_2d, trigId, corner_lam[k], 0u).re;
             // No-value / NaN: drop the whole triangle so the kernel stops here.
-            if (vv.x != vv.x || vv.y != vv.y || vv.z != vv.z) {
+            if (isNan3(vv)) {
                 bad = true;
             }
             let fl = length(vv);

@@ -4,6 +4,7 @@
 #import clipping
 #import ngsolve/highlight
 #import ngsolve/clipping/common
+#import ngsolve/nan
 #import ngsolve/eval/hex
 #import ngsolve/eval/prism
 #ifdef SYMMETRY
@@ -137,8 +138,8 @@ fn fragment_clipping(input: VertexOutputClip) -> @location(0) vec4<f32>
   // sources/sinks, and a NaN value would be sampled into the colormap at a NaN
   // texture coordinate -> transparent texel. With the premultiplied "over" blend
   // (light.wgsl + canvas.py) the background then bleeds through as a bright spot.
-  // Map NaN to the colormap minimum so the fragment stays opaque. NaN != NaN.
-  let value = select(value_raw, u_cmap_uniforms.min, value_raw != value_raw);
+  // Map NaN to the colormap minimum so the fragment stays opaque.
+  let value = select(value_raw, u_cmap_uniforms.min, isNan(value_raw));
   var color = applyHighlight(getColor(value), input.elnr, input.index);
 #ifdef LIC
   color = licModulate(color, input.fragPosition.xy);
