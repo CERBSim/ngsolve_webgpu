@@ -153,7 +153,7 @@ def evaluate_cf(cf, mesh, order, el2d_bitarray=None):
     
     trig_rule = make_rule(int_points)
     
-    ibmat = _get_bernstein_matrix_trig(order, trig_rule).I
+    ibmat = np.array(_get_bernstein_matrix_trig(order, trig_rule).I)
 
     quad_points = ngsolve.webgui._make_quad(order)
     quad_rule1 = make_rule(quad_points[:ndof])
@@ -193,23 +193,6 @@ def evaluate_cf(cf, mesh, order, el2d_bitarray=None):
         norm = np.linalg.norm(pmat_abs, axis=2)
         minval = [float(np.min(norm))] + [float(v) for v in minval]
         maxval = [float(np.max(norm))] + [float(v) for v in maxval]
-
-        # Bernstein transform: split into real/imag, transform separately
-        # Output layout: interleaved [Re(comp0), Im(comp0), Re(comp1), Im(comp1), ...]
-        # stride per DOF = 2 * comps
-        pmat_re = pmat.real
-        pmat_im = pmat.imag
-
-        values = np.zeros((ndof, pmat.shape[0], comps * 2), dtype=np.float32)
-        with ngs.TaskManager():
-            for i in range(comps):
-                ngsmat_re = ngs.Matrix(pmat_re[:, :, i].transpose().copy())
-                ngsmat_im = ngs.Matrix(pmat_im[:, :, i].transpose().copy())
-                values[:, :, i * 2] = ibmat * ngsmat_re
-                values[:, :, i * 2 + 1] = ibmat * ngsmat_im
-
-        values = values.transpose((1, 0, 2)).flatten()
-        ret = np.concatenate(([np.float32(comps), np.float32(order), np.float32(1.0)], values.reshape(-1)))
     else:
         minval = np.min(pmat.real, axis=(0, 1))
         maxval = np.max(pmat.real, axis=(0, 1))
@@ -217,16 +200,31 @@ def evaluate_cf(cf, mesh, order, el2d_bitarray=None):
         minval = [float(np.min(norm))] + [float(v) for v in minval]
         maxval = [float(np.max(norm))] + [float(v) for v in maxval]
 
-        values = np.zeros((ndof, pmat.shape[0], comps), dtype=np.float32)
-        with ngs.TaskManager():
-            for i in range(comps):
-                ngsmat = ngs.Matrix(pmat[:, :, i].transpose())
-                values[:, :, i] = ibmat * ngsmat
-
-        values = values.transpose((1, 0, 2)).flatten()
-        ret = np.concatenate(([np.float32(comps), np.float32(order), np.float32(0.0)], values.reshape(-1)))
-
+    ret = _bernstein_values(ibmat, pmat, (comps, order, 1.0 if is_complex else 0.0))
     return ret, minval, maxval
+
+
+def _bernstein_values(B, pmat, header):
+    """``header`` followed by ``B @ pmat[i]`` for each element block ``i`` as
+    float32, complex values interleaved [Re(comp0), Im(comp0), Re(comp1), ...]."""
+    vals = apply_blockwise(B, pmat)
+    if np.iscomplexobj(vals):
+        vals = vals.view(vals.real.dtype)
+    return np.concatenate([np.asarray(header, np.float32), vals.ravel().astype(np.float32)])
+
+
+def apply_blockwise(B, vals):
+    """``B @ vals[i]`` for all blocks of ``vals`` (n, J, K), with real ``B``. Complex values are handled as interleaved reals."""
+    vals = np.ascontiguousarray(vals)
+    if np.iscomplexobj(vals):
+        res = apply_blockwise(B, vals.view(vals.real.dtype))
+        return np.ascontiguousarray(res).view(vals.dtype)
+    n, J, K = vals.shape
+    L = B.shape[0]
+    if K <= 9:
+        # one product (n, J*K) @ (J*K, L*K), faster than n small ones for few components
+        return (vals.reshape(n, J * K) @ np.kron(B.T, np.eye(K))).reshape(n, L, K)
+    return np.matmul(B, vals)
 
 
 def default_component_labels(n):
@@ -616,59 +614,20 @@ class FunctionData:
             pmat = _mask_blocks(pmat, region.mesh.ngmesh.Elements3D().NumPy(), region,
                                 self.mesh_data.el3d_bitarray, [(5, 13), (6, 15), (8, 20)])
 
-        is_complex = cf.is_complex
-
-        if not is_complex:
-            # vals[i, :, k] = V @ pmat[i, :, k] in one product, written straight into the output
-            V = vandermonde_3d(order)
-            I, L = pmat.shape[0], V.shape[0]
-            ret = np.empty(3 + I * L * comps, dtype=np.float32)
-            ret[:3] = (cf.dim, order, 0.0)
-            ret[3:].reshape(I, L, comps)[...] = np.matmul(V, pmat)
+        ret = _bernstein_values(vandermonde_3d(order), pmat,
+                                (cf.dim, order, 1.0 if cf.is_complex else 0.0))
+        if not cf.is_complex:
             vmin, vmax = _value_range(pmat.reshape(-1, comps))
             return ret, vmin, vmax
 
-        with ngs.TaskManager():
-            V_inv = vandermonde_3d(order).T
-            I, K, L = pmat.shape[0], pmat.shape[2], V_inv.shape[1]
-
-            ibmat = ngs.Matrix(V_inv.T)  # note the transpose for matching dimensions
-
-            if is_complex:
-                vals = np.zeros((I, L, K * 2), dtype=np.float32)
-                for k in range(K):
-                    ngsmat_re = ngs.Matrix(pmat[:, :, k].real.T.copy())
-                    ngsmat_im = ngs.Matrix(pmat[:, :, k].imag.T.copy())
-                    vals[:, :, k * 2] = np.array(ibmat * ngsmat_re).T
-                    vals[:, :, k * 2 + 1] = np.array(ibmat * ngsmat_im).T
-            else:
-                vals = np.zeros((I, L, K))
-                for k in range(K):
-                    ngsmat = ngs.Matrix(pmat[:, :, k].T)
-                    result = ibmat * ngsmat
-                    vals[:, :, k] = np.array(result).T
-
-        if is_complex:
-            pmat_abs = np.abs(pmat)
-            minval = np.min(pmat_abs, axis=(0, 1))
-            maxval = np.max(pmat_abs, axis=(0, 1))
-            if comps > 1:
-                minval = -maxval
-            norm = np.linalg.norm(pmat_abs, axis=2)
-        else:
-            minval = np.min(pmat, axis=(0, 1))
-            maxval = np.max(pmat, axis=(0, 1))
-            if comps > 1:
-                norm = np.linalg.norm(pmat, axis=2)
-            else:
-                norm = np.abs(pmat)
+        pmat_abs = np.abs(pmat)
+        minval = np.min(pmat_abs, axis=(0, 1))
+        maxval = np.max(pmat_abs, axis=(0, 1))
+        if comps > 1:
+            minval = -maxval
+        norm = np.linalg.norm(pmat_abs, axis=2)
         vmin = [float(np.min(norm))] + [float(v) for v in minval]
         vmax = [float(np.max(norm))] + [float(v) for v in maxval]
-
-        ret = np.concatenate(
-            ([np.float32(cf.dim), np.float32(order), np.float32(1.0 if is_complex else 0.0)], vals.reshape(-1)),
-            dtype=np.float32,
-        )
         return ret, vmin, vmax
     
 def _value_range(values):

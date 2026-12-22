@@ -66,6 +66,7 @@ def _p1_shapes(nv, ref):
 def _true_map_mask(els, coords, curve_order):
     """Elements the shaders draw with their true map: the curved ones of a curved mesh
     and all non-affine pyramids, prisms and hexes."""
+    from .cf import apply_blockwise
     nps = els["np"] if "np" in els.dtype.names else netgen.meshing.ElementNP[els["type"]]
     mask = np.zeros(len(els), dtype=bool)
     if curve_order > 1:
@@ -78,7 +79,7 @@ def _true_map_mask(els, coords, curve_order):
         verts = coords[els["nodes"][ids, :nv].astype(np.int64) - POINTINDEX_BASE]
         # residual of the best affine fit of the vertices
         A = np.hstack([ref, np.ones((nv, 1))])
-        res = np.einsum("ij,njd->nid", np.eye(nv) - A @ np.linalg.pinv(A), verts)
+        res = apply_blockwise(np.eye(nv) - A @ np.linalg.pinv(A), verts)
         size = np.linalg.norm(verts.max(axis=1) - verts.min(axis=1), axis=-1)
         mask[ids] |= np.abs(res).max(axis=(1, 2)) > 1e-8 * size
     return mask
@@ -662,7 +663,7 @@ class MeshBuffers:
         """Compute Bernstein coefficients of the true map for the elements drawn with it
         (tet, hex, prism, pyramid), see _true_map_mask."""
         import ngsolve as ngs
-        from .cf import (get_3d_intrules, vandermonde_3d,
+        from .cf import (apply_blockwise, get_3d_intrules, vandermonde_3d,
                          vandermonde_hex, vandermonde_prism,
                          get_hex_intrule, get_prism_intrule, get_pyramid_intrule)
 
@@ -698,13 +699,13 @@ class MeshBuffers:
                 # the vertex map, exact and independent of PML transformations
                 ref = np.array([ip.point for ip in rule])
                 verts = coords[els["nodes"][ids, :nv].astype(np.int64) - POINTINDEX_BASE]
-                pmat = np.einsum("mv,nvd->nmd", _p1_shapes(nv, ref), verts)
+                pmat = apply_blockwise(_p1_shapes(nv, ref), verts)
             else:
                 with ngs.TaskManager():
                     pts = region.mesh.MapToAllElements({et: rule}, region)
                     pmat = cf(pts).reshape(-1, ndof, 3)
                 pmat = pmat[true_map[np_vals == nv]]
-            coeffs = np.einsum("ij,njk->nik", V_inv, pmat).astype(np.float32)
+            coeffs = apply_blockwise(V_inv, pmat).astype(np.float32)
             lookup[ids] = running_offset + ndof * 3 * np.arange(len(ids))
             running_offset += ndof * 3 * len(ids)
             all_coeffs.append(coeffs.reshape(-1))

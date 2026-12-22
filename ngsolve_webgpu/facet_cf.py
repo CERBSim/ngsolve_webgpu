@@ -13,7 +13,7 @@ from webgpu.utils import (
 )
 from webgpu.webgpu_api import PrimitiveTopology
 
-from .cf import vandermonde_1d, vandermonde_trig
+from .cf import apply_blockwise, vandermonde_1d, vandermonde_trig
 from .mesh import MeshData, MeshElements3d
 
 
@@ -69,8 +69,8 @@ class FacetFunctionData:
 
         # Convert to Bernstein coefficients
         ibmat = vandermonde_1d(order)
-        geom_bernstein = np.einsum("ij,ejd->eid", ibmat, coords)
-        func_bernstein = np.einsum("ij,ejc->eic", ibmat, vals).astype(np.float32)
+        geom_bernstein = apply_blockwise(ibmat, coords)
+        func_bernstein = apply_blockwise(ibmat, vals).astype(np.float32)
 
         # Compute opposite vertices
         opposite = self._compute_opposite_vertices(mesh, n_edges)
@@ -83,7 +83,7 @@ class FacetFunctionData:
             deform_coords = _as_displacement(
                 np.real(np.array(deform_coords)), n_edges, ndof, deformation_cf.dim
             )
-            deform_bernstein = np.einsum("ij,ejd->eid", ibmat, deform_coords).astype(np.float32)
+            deform_bernstein = apply_blockwise(ibmat, deform_coords).astype(np.float32)
 
         # Pack buffers
         self.geometry_buffer = self._pack_geometry_buffer(
@@ -320,7 +320,7 @@ class FacetCFRenderer3D(MeshElements3d):
 
         # Convert to Bernstein coefficients
         ibmat = vandermonde_trig(order)
-        func_bernstein = np.einsum("ij,ejc->eic", ibmat, vals).astype(np.float32)
+        func_bernstein = apply_blockwise(ibmat, vals).astype(np.float32)
 
         # Min/max
         self._minval = float(np.min(vals))
