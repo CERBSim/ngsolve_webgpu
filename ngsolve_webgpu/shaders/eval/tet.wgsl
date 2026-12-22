@@ -1,7 +1,12 @@
 #import ngsolve/eval/common
 
 const N_DOFS_TET: u32 = (@MAX_EVAL_ORDER@+1) * (@MAX_EVAL_ORDER@ + 2) * (@MAX_EVAL_ORDER@ + 3) / 6;
+// only the true map uses it, sized by its order: these arrays are local memory
+#ifdef TRUE_MAP_ORDER
+const N_DOFS_TET_VEC3: u32 = (@TRUE_MAP_ORDER@+1) * (@TRUE_MAP_ORDER@ + 2) * (@TRUE_MAP_ORDER@ + 3) / 6;
+#else TRUE_MAP_ORDER
 const N_DOFS_TET_VEC3: u32 = (@MAX_EVAL_ORDER_VEC3@+1) * (@MAX_EVAL_ORDER_VEC3@ + 2) * (@MAX_EVAL_ORDER_VEC3@ + 3) / 6;
+#endif TRUE_MAP_ORDER
 
 // De Casteljau evaluation of vec3-valued Bernstein polynomial on a tet.
 // Data layout: coefficients stored in packed tet order (ix innermost, iy middle, iz outermost).

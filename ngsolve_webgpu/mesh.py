@@ -1030,10 +1030,10 @@ class MeshData:
         Every shader including elements3d should get them."""
         c3d = self.curvature_3d_data
         if c3d is None or c3d[1] == 0:
-            return {"TRUE_MAP_NONE": 1}
+            return {"TRUE_MAP_NONE": 1, "TRUE_MAP_ORDER": 1}
         if c3d[0] == 1:
-            return {"TRUE_MAP_ORDER1": 1}
-        return {}
+            return {"TRUE_MAP_ORDER1": 1, "TRUE_MAP_ORDER": 1}
+        return {"TRUE_MAP_ORDER": int(c3d[0])}
 
 class BaseMeshElements2d(Renderer):
     _display_toggle = None  # (var, name) of the on/off checkbox in the Display folder

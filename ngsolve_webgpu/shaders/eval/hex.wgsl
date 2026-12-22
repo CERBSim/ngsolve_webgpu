@@ -1,6 +1,11 @@
 #import ngsolve/eval/common
 
+// only the true map uses it, sized by its order: these arrays are local memory
+#ifdef TRUE_MAP_ORDER
+const N_DOFS_HEX_VEC3: u32 = (@TRUE_MAP_ORDER@+1) * (@TRUE_MAP_ORDER@+1) * (@TRUE_MAP_ORDER@+1);
+#else TRUE_MAP_ORDER
 const N_DOFS_HEX_VEC3: u32 = (@MAX_EVAL_ORDER_VEC3@+1) * (@MAX_EVAL_ORDER_VEC3@+1) * (@MAX_EVAL_ORDER_VEC3@+1);
+#endif TRUE_MAP_ORDER
 
 // Tensor-product de Casteljau evaluation of vec3-valued Bernstein on a hex.
 // Storage order: ix + n1*iy + n1*n1*iz, each DOF is 3 consecutive f32.

@@ -1,6 +1,11 @@
 #import ngsolve/eval/common
 
+// only the true map uses it, sized by its order: these arrays are local memory
+#ifdef TRUE_MAP_ORDER
+const N_DOFS_PRISM_VEC3: u32 = (@TRUE_MAP_ORDER@+1) * (@TRUE_MAP_ORDER@+2) / 2 * (@TRUE_MAP_ORDER@+1);
+#else TRUE_MAP_ORDER
 const N_DOFS_PRISM_VEC3: u32 = (@MAX_EVAL_ORDER_VEC3@+1) * (@MAX_EVAL_ORDER_VEC3@+2) / 2 * (@MAX_EVAL_ORDER_VEC3@+1);
+#endif TRUE_MAP_ORDER
 
 // 2D triangle de Casteljau for vec3 values.
 // Barycentrics: b = (lam.x, lam.y, 1 - lam.x - lam.y)
