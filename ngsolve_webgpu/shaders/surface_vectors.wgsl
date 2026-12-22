@@ -78,8 +78,17 @@ fn compute_surface_vectors(@builtin(global_invocation_id) id: vec3<u32>) {
               if (lam.x >= 0 && lam.y >= 0 && lam.x+lam.y <= 1)
                 {
                   var cp = p[0] + lam.x * (p[1] - p[0]) + lam.y * (p[2] - p[0]);
-                  cp += u_grid.y * 0.5 * gridsize * normalize(n);
                   let eval_lam = vec2f(1.0 - lam.x - lam.y, lam.x);
+                  var normal = n;
+#ifdef MESH_DEFORMATION
+                  // the grid lives on the undeformed surface, the arrows move with it
+                  if (u_deformation_values_2d[0] != -1.) {
+                    let d = u_deformation_scale * evalTrigVec3GradComplex(&u_deformation_values_2d, trigId, eval_lam, 0u);
+                    cp += d[0];
+                    normal = cross(p[0] - p[2] + d[1], p[1] - p[2] + d[2]);
+                  }
+#endif MESH_DEFORMATION
+                  cp += u_grid.y * 0.5 * gridsize * normalize(normal);
                   
                   let v_ri = evalTrigVec3ReIm(&u_function_values_2d, trigId, eval_lam, 0u);
                   let val = sqrt(dot(v_ri.re, v_ri.re) + dot(v_ri.im, v_ri.im));

@@ -158,7 +158,7 @@ class VectorRenderer(ShapeRenderer):
                         md_defines.get("MAX_EVAL_ORDER", 1))
         defines = {"MAX_EVAL_ORDER": order, "MAX_EVAL_ORDER_VEC3": order}
         if md is not None:
-            defines |= md.true_map_defines()
+            defines |= md.true_map_defines() | md.deformation_defines()
         if self.function_data.cf.is_complex:
             defines["IS_COMPLEX"] = 1
         if self.scale_by_value:
@@ -546,9 +546,12 @@ class SurfaceVectors(VectorRenderer):
     def get_compute_bindings(self):
         bindings = super().get_compute_bindings()
         buffers = self.function_data.get_buffers()
-        return bindings + [
-            BufferBinding(FunctionBinding.FUNCTION_VALUES_2D, buffers["data_2d"]),
-        ]
+        mesh_data = self.function_data.mesh_data
+        bindings.append(BufferBinding(FunctionBinding.FUNCTION_VALUES_2D, buffers["data_2d"]))
+        if mesh_data.deformation_data is not None:
+            deform_2d = mesh_data.deformation_data.gpu_2d or mesh_data._dummy_buffer
+            bindings.append(BufferBinding(MeshBinding.DEFORMATION_VALUES, deform_2d))
+        return bindings
 
     def get_export_compute_passes(self, options, buffer_registry):
         """Emit a JS-engine count-then-fill pass that recomputes the surface
@@ -599,6 +602,12 @@ class SurfaceVectors(VectorRenderer):
         # (set_needs_update → notifyDirty), and the engine re-marks this trigger
         # itself after a count-then-fill resize.
         triggers = [buffer_registry.get_id(self.u_grid_spacing)]
+        mesh_data = self.function_data.mesh_data
+        if mesh_data.deformation_data is not None:
+            # scale slider
+            triggers.append(buffer_registry.get_id(mesh_data.gpu_elements["deformation_scale"]))
+            if mesh_data.deformation_data.cf.is_complex:
+                triggers.append(buffer_registry.get_id(self._complex_settings.uniform._buffer))
         if self._region_visibility_enabled():
             triggers.append(buffer_registry.get_id(self.region_visibility.buffer))
 
