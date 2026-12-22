@@ -1,11 +1,11 @@
 #import ngsolve/symmetry
+#import ngsolve/arrows
 
-@group(0) @binding(0) var<storage> src_positions: array<f32>;
-@group(0) @binding(1) var<storage> src_directions: array<f32>;
-@group(0) @binding(2) var<storage> src_values: array<f32>;
-@group(0) @binding(3) var<storage, read_write> dst_positions: array<f32>;
-@group(0) @binding(4) var<storage, read_write> dst_directions: array<f32>;
-@group(0) @binding(5) var<storage, read_write> dst_values: array<f32>;
+@group(0) @binding(0) var<storage> src_arrows: array<f32>;
+
+fn srcVec(offset: u32) -> vec3f {
+    return vec3f(src_arrows[offset], src_arrows[offset + 1u], src_arrows[offset + 2u]);
+}
 
 @compute @workgroup_size(256)
 fn expand_vectors(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -18,22 +18,18 @@ fn expand_vectors(@builtin(global_invocation_id) id: vec3<u32>) {
         let copy_id = i / n_vectors;
         let s = sym_transforms[copy_id];
 
-        let pos = vec3f(src_positions[vec_id * 3u], src_positions[vec_id * 3u + 1u], src_positions[vec_id * 3u + 2u]);
-        let dir = vec3f(src_directions[vec_id * 3u], src_directions[vec_id * 3u + 1u], src_directions[vec_id * 3u + 2u]);
-
-        let new_pos = (s.transform * vec4(pos, 1.0)).xyz;
+        let src = vec_id * ARROW_SIZE;
+        let pos = (s.transform * vec4(srcVec(src), 1.0)).xyz;
 #ifdef AXIAL_VECTORS
-        let new_dir = s.det_sign * (s.transform * vec4(dir, 0.0)).xyz;
+        let dir_sign = s.det_sign;
 #else AXIAL_VECTORS
-        let new_dir = (s.transform * vec4(dir, 0.0)).xyz;
+        let dir_sign = 1.0;
 #endif AXIAL_VECTORS
-
-        dst_positions[i * 3u]     = new_pos.x;
-        dst_positions[i * 3u + 1u] = new_pos.y;
-        dst_positions[i * 3u + 2u] = new_pos.z;
-        dst_directions[i * 3u]     = new_dir.x;
-        dst_directions[i * 3u + 1u] = new_dir.y;
-        dst_directions[i * 3u + 2u] = new_dir.z;
-        dst_values[i] = src_values[vec_id] * s.value_sign;
+        let dir = dir_sign * (s.transform * vec4(srcVec(src + 4u), 0.0)).xyz;
+        var dir_imag = vec3f(0.0);
+#ifdef IS_COMPLEX
+        dir_imag = dir_sign * (s.transform * vec4(srcVec(src + 7u), 0.0)).xyz;
+#endif IS_COMPLEX
+        writeArrow(i, pos, src_arrows[src + 3u] * s.value_sign, dir, dir_imag);
     }
 }

@@ -61,6 +61,8 @@ class _VectorPhaseAnimation:
 
 class VectorRenderer(ShapeRenderer):
     _vector_gui_label = "Display/Vectors"
+    # layout of arrows.wgsl: (vertex buffer slot of ShapeRenderer, offset in floats)
+    ARROW_OFFSETS = {"position": (1, 0), "value": (4, 3), "direction": (2, 4), "direction_imag": (3, 7)}
 
     def __init__(
         self,
@@ -87,10 +89,10 @@ class VectorRenderer(ShapeRenderer):
         sides = np.array(bbox[1]) - np.array(bbox[0])
         self.box_size = float(np.max(sides))
         self.set_grid_size(grid_size)
-        self.__buffers = {}
+        self._arrows = None
         self.symmetry = symmetry
         self.vector_symmetry = vector_symmetry
-        self._expanded_buffers = {}
+        self._expanded_arrows = None
         self._complex_settings = ComplexSettings()
         self._phase_animation = None
         self._scene = None
@@ -203,34 +205,30 @@ class VectorRenderer(ShapeRenderer):
             UniformBinding(55, self._u_component),  # u_function_component
             # compute-specific bindings
             BufferBinding(21, self.u_nvectors, read_only=False),
-            BufferBinding(22, self.__buffers["positions"], read_only=False),
-            BufferBinding(23, self.__buffers["directions"], read_only=False),
-            BufferBinding(29, self.__buffers["values"], read_only=False),
+            BufferBinding(22, self._arrows, read_only=False),
             UniformBinding(31, self.u_grid_spacing),
         ]
-        if self.function_data.cf.is_complex:
-            bindings.append(BufferBinding(25, self.__buffers["directions_imag"], read_only=False))
         if self._region_visibility_enabled():
             bindings += self.region_visibility.get_bindings()
         return bindings
 
+    @property
+    def _arrow_size(self):
+        """Bytes per arrow, see arrows.wgsl"""
+        return 4 * (10 if self.function_data.cf.is_complex else 7)
+
+    def _create_arrows(self, n, label, reuse):
+        return create_buffer(
+            size=self._arrow_size * n,
+            # scene export reads the buffer back
+            usage=BufferUsage.VERTEX | BufferUsage.STORAGE | BufferUsage.COPY_SRC,
+            label=label,
+            reuse=reuse,
+        )
+
     def allocate_buffers(self):
-        export_extra = BufferUsage.COPY_SRC  # scene export reads the buffers back
-        is_complex = self.function_data.cf.is_complex
-        names = ["positions", "directions", "values"]
-        if is_complex:
-            names.append("directions_imag")
-        for name in names:
-            size = 4 * self.n_vectors if name == "values" else 3 * 4 * self.n_vectors
-            self.__buffers[name] = create_buffer(
-                size=size,
-                usage=BufferUsage.VERTEX | BufferUsage.STORAGE | export_extra,
-                label=name,
-                reuse=self.__buffers.get(name, None),
-            )
-        if not is_complex:
-            self.__buffers.pop("directions_imag", None)
-            
+        self._arrows = self._create_arrows(self.n_vectors, "arrows", self._arrows)
+
     def _allocate_js_export_buffers(self):
         self.u_nvectors = buffer_from_array(
             np.array([0], dtype=np.uint32),
@@ -241,10 +239,7 @@ class VectorRenderer(ShapeRenderer):
         )
         self.n_vectors = 1
         self.allocate_buffers()
-        self.positions_buffer = self.__buffers["positions"]
-        self.directions_buffer = self.__buffers["directions"]
-        self.directions_imag_buffer = self.__buffers.get("directions_imag", None)
-        self.values_buffer = self.__buffers["values"]
+        self.positions_buffer = self._arrows
 
     def compute_vectors(self):
         if not (self.symmetry and self.symmetry.n_copies > 1):
@@ -292,10 +287,7 @@ class VectorRenderer(ShapeRenderer):
             entry_point=self.compute_entry_point,
             defines=defines,
         )
-        self.positions_buffer = self.__buffers["positions"]
-        self.directions_buffer = self.__buffers["directions"]
-        self.directions_imag_buffer = self.__buffers.get("directions_imag", None)
-        self.values_buffer = self.__buffers["values"]
+        self.positions_buffer = self._arrows
         if self.symmetry and self.symmetry.n_copies > 1:
             self._expand_vectors_for_symmetry()
         
@@ -305,63 +297,37 @@ class VectorRenderer(ShapeRenderer):
         nc = self.symmetry.n_copies
         total = n * nc
 
-        # Allocate expanded buffers
-        export_extra = BufferUsage.COPY_SRC  # scene export reads the buffers back
-        for name in ["positions", "directions", "directions_imag", "values"]:
-            size = 4 * total if name == "values" else 3 * 4 * total
-            self._expanded_buffers[name] = create_buffer(
-                size=size,
-                usage=BufferUsage.VERTEX | BufferUsage.STORAGE | export_extra,
-                label=f"sym_{name}",
-                reuse=self._expanded_buffers.get(name, None),
-            )
-
-        sym_bindings = self.symmetry.get_bindings(n)
-
+        self._expanded_arrows = self._create_arrows(total, "sym_arrows", self._expanded_arrows)
         bindings = [
-            BufferBinding(0, self.__buffers["positions"]),
-            BufferBinding(1, self.__buffers["directions"]),
-            BufferBinding(2, self.__buffers["values"]),
-            BufferBinding(3, self._expanded_buffers["positions"], read_only=False),
-            BufferBinding(4, self._expanded_buffers["directions"], read_only=False),
-            BufferBinding(5, self._expanded_buffers["values"], read_only=False),
-            *sym_bindings,
+            BufferBinding(0, self._arrows),
+            BufferBinding(22, self._expanded_arrows, read_only=False),
+            *self.symmetry.get_bindings(n),
         ]
         defines = {}
         if self.vector_symmetry == "axial":
             defines["AXIAL_VECTORS"] = "1"
+        if self.function_data.cf.is_complex:
+            defines["IS_COMPLEX"] = 1
 
-        n_work_groups = min(total // 256 + 1, 1024)
         run_compute_shader(
             read_shader_file("ngsolve/symmetry_expand_vectors.wgsl"),
             bindings,
-            n_work_groups,
+            min(total // 256 + 1, 1024),
             entry_point="expand_vectors",
             defines=defines,
         )
+        self.positions_buffer = self._expanded_arrows
 
-        self.positions_buffer = self._expanded_buffers["positions"]
-        self.directions_buffer = self._expanded_buffers["directions"]
-        self.directions_imag_buffer = self._expanded_buffers["directions_imag"]
-        self.values_buffer = self._expanded_buffers["values"]
-
-        # Expand imag directions too
-        bindings_imag = [
-            BufferBinding(0, self.__buffers["positions"]),
-            BufferBinding(1, self.__buffers["directions_imag"]),
-            BufferBinding(2, self.__buffers["values"]),
-            BufferBinding(3, self._expanded_buffers["positions"], read_only=False),
-            BufferBinding(4, self._expanded_buffers["directions_imag"], read_only=False),
-            BufferBinding(5, self._expanded_buffers["values"], read_only=False),
-            *sym_bindings,
-        ]
-        run_compute_shader(
-            read_shader_file("ngsolve/symmetry_expand_vectors.wgsl"),
-            bindings_imag,
-            n_work_groups,
-            entry_point="expand_vectors",
-            defines=defines,
-        )
+    def _bind_arrows(self, is_complex):
+        """Read all instance attributes from the interleaved arrow buffer."""
+        for name, (slot, offset) in self.ARROW_OFFSETS.items():
+            if name == "direction_imag" and not is_complex:
+                continue
+            self.vertex_buffers[slot] = self.positions_buffer
+            layout = self.vertex_buffer_layouts[slot]
+            layout.arrayStride = self._arrow_size
+            for attribute in layout.attributes:
+                attribute.offset = 4 * offset
 
     def update(self, options):
         self.function_data.update(options)
@@ -388,7 +354,17 @@ class VectorRenderer(ShapeRenderer):
                 timestamp=options.timestamp,
             )
         if self.active:
+            # ShapeRenderer wants one buffer per attribute, _bind_arrows replaces them
+            self.directions_buffer = self.positions_buffer
+            self.directions_imag_buffer = self.positions_buffer if is_complex else None
+            self.values_buffer = buffer_from_array(
+                np.zeros(1, dtype=np.float32),
+                label="arrow_values_dummy",
+                usage=BufferUsage.VERTEX | BufferUsage.COPY_DST,
+                reuse=self.values_buffer,
+            )
             super().update(options)
+            self._bind_arrows(is_complex)
             self.n_instances = self.n_vectors
             if self.symmetry and self.symmetry.n_copies > 1:
                 self.n_instances *= self.symmetry.n_copies
@@ -574,14 +550,6 @@ class SurfaceVectors(VectorRenderer):
 
         counter_id = buffer_registry.get_id(self.u_nvectors)
         pos_id = buffer_registry.get_id(self.positions_buffer)
-        siblings = [
-            {"id": buffer_registry.get_id(self.directions_buffer), "element_size": 12},
-            {"id": buffer_registry.get_id(self.values_buffer), "element_size": 4},
-        ]
-        if self.function_data.cf.is_complex and self.directions_imag_buffer is not None:
-            siblings.append(
-                {"id": buffer_registry.get_id(self.directions_imag_buffer), "element_size": 12}
-            )
 
         if self._vec_indirect is None:
             self._vec_indirect = self.device.createBuffer(
@@ -625,11 +593,10 @@ class SurfaceVectors(VectorRenderer):
                 count_then_fill={
                     "counter_id": counter_id,
                     "output_id": pos_id,
-                    "element_size": 12,            # vec3<f32> position
+                    "element_size": self._arrow_size,
                     "indirect_id": indirect_id,
                     "vertex_count": self.n_vertices,  # arrow index count per instance
                     "indexed": True,
-                    "siblings": siblings,
                     # Pre-size the engine-owned arrow buffers to the count the
                     # Python pass already computed, so the engine's count-then-
                     # fill fills every arrow on the first frame instead of
@@ -811,10 +778,7 @@ class ClippingVectors(VectorRenderer):
             entry_point=self.compute_entry_point,
             defines=eval_defines,
         )
-        self.positions_buffer = self._VectorRenderer__buffers["positions"]
-        self.directions_buffer = self._VectorRenderer__buffers["directions"]
-        self.directions_imag_buffer = self._VectorRenderer__buffers.get("directions_imag", None)
-        self.values_buffer = self._VectorRenderer__buffers["values"]
+        self.positions_buffer = self._arrows
         self.n_vectors = min(int(read_buffer(self.u_nvectors, np.uint32)[0]), n_allocated)
         if self.symmetry and self.symmetry.n_copies > 1:
             self._expand_vectors_for_symmetry()
@@ -839,9 +803,8 @@ class ClippingVectors(VectorRenderer):
         arrows GPU-side whenever the shared clipping uniform changes.
 
         The single shader (compiled with NEED_EVAL) both counts vectors via an
-        atomic and writes them, gated by arrayLength(&positions); the engine
-        sizes positions and its sibling buffers (directions/values/imag) in
-        lockstep from the counter, and draws the arrow glyphs with
+        atomic and writes them, gated by arrayLength(&arrows); the engine
+        sizes the arrow buffer from the counter, and draws the arrow glyphs with
         drawIndexedIndirect using the GPU-computed instance count.
         """
         from webgpu.export.format import ExportComputePass
@@ -887,14 +850,6 @@ class ClippingVectors(VectorRenderer):
         counter_id = buffer_registry.get_id(self.u_nvectors)
         clip_id = buffer_registry.get_id(self.clipping.uniforms._buffer)
         pos_id = buffer_registry.get_id(self.positions_buffer)
-        siblings = [
-            {"id": buffer_registry.get_id(self.directions_buffer), "element_size": 12},
-            {"id": buffer_registry.get_id(self.values_buffer), "element_size": 4},
-        ]
-        if self.function_data.cf.is_complex and self.directions_imag_buffer is not None:
-            siblings.append(
-                {"id": buffer_registry.get_id(self.directions_imag_buffer), "element_size": 12}
-            )
 
         # Indirect draw buffer is JS-owned at runtime; create a Python
         # placeholder so the registry can assign a stable id.
@@ -924,11 +879,10 @@ class ClippingVectors(VectorRenderer):
                 count_then_fill={
                     "counter_id": counter_id,
                     "output_id": pos_id,
-                    "element_size": 12,            # vec3<f32> position
+                    "element_size": self._arrow_size,
                     "indirect_id": indirect_id,
                     "vertex_count": self.n_vertices,  # arrow index count per instance
                     "indexed": True,
-                    "siblings": siblings,
                 },
             ),
         ]

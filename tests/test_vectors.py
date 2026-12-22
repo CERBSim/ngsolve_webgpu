@@ -60,6 +60,24 @@ class TestVectors:
 
         webgpu_env.assert_matches_baseline(scene, "surface_vectors_deformed.png")
 
+    def test_surface_vectors_symmetry(self, webgpu_env):
+        import ngsolve as ngs
+        import webgpu.jupyter as wj
+        from ngsolve_webgpu.mesh import MeshData
+        from ngsolve_webgpu.cf import FunctionData
+        from ngsolve_webgpu.symmetry import Symmetry
+        from ngsolve_webgpu.vectors import SurfaceVectors
+
+        webgpu_env.ensure_canvas(600, 600)
+        mesh = ngs.Mesh(ngs.unit_square.GenerateMesh(maxh=0.5))
+        sym = Symmetry()
+        sym.mirror_x()
+        function_data = FunctionData(MeshData(mesh), ngs.CF((1, ngs.x, 0)), order=2)
+        renderer = SurfaceVectors(function_data, grid_size=20, symmetry=sym)
+        scene = wj.Draw([renderer], 600, 600)
+
+        webgpu_env.assert_matches_baseline(scene, "surface_vectors_symmetry.png")
+
     def test_surface_vectors_curved_order(self, webgpu_env):
         import ngsolve as ngs
         import webgpu.jupyter as wj
