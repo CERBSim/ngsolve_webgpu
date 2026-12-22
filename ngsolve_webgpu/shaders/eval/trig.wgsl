@@ -237,7 +237,8 @@ fn evalTrigVec3Grad(data: ptr<storage, array<f32>, read>, id: u32, lam: vec2<f32
     }
 
     result[2] = _evalTrigVec3Data(order-1, vd, lam, dy);
-
+    result[1] *= f32(order);
+    result[2] *= f32(order);
     return result;
 }
 
@@ -280,6 +281,8 @@ fn _evalTrigVec3GradFromData(order: i32, v: array<vec3f, N_DOFS_TRIG_VEC3>, lam:
         i0 += dy - iy;
     }
     result[2] = _evalTrigVec3Data(order-1, vd, lam, dy);
+    result[1] *= f32(order);
+    result[2] *= f32(order);
     return result;
 }
 
