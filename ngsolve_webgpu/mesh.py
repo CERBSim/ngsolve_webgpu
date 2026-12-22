@@ -470,26 +470,19 @@ class MeshBuffers:
         # at offset:
         # pi3, index
 
-        quads_data = []
-
-        el_numers = np.array(range(len(trigs)), dtype=np.int32)
         trigs_np = (trigs["np"] if "np" in trigs.dtype.names
                     else netgen.meshing.ElementNP[trigs["type"]])
-        quads_index = trigs_np == 4
-        quad_numbers = el_numers[quads_index]
-        num_quads = np.sum(quads_index)
-
-        for i in range(len(trigs)):
-            if trigs_np[i] == 4:
-                pi3 = trigs["nodes"][i][3] - POINTINDEX_BASE
-                idx = trigs["index"][i] - 1
-                offset = 2 + num_quads + len(trigs)*4 + len(quads_data)
-                quads_data.append(pi3)
-                quads_data.append(idx)
-                trigs_data[i][3] = -offset
+        quad_numbers = np.flatnonzero(trigs_np == 4).astype(np.int32)
+        num_quads = len(quad_numbers)
+        quads_data = np.zeros((num_quads, 2), dtype=np.int32)
+        if num_quads:
+            quads_data[:, 0] = trigs["nodes"][quad_numbers, 3] - POINTINDEX_BASE
+            quads_data[:, 1] = trigs_data[quad_numbers, 3]
+            trigs_data[quad_numbers, 3] = -(2 + num_quads + 4 * len(trigs)
+                                            + 2 * np.arange(num_quads, dtype=np.int32))
 
         metadata = np.array([len(trigs), num_quads], dtype=np.int32)
-        all_data = np.concatenate( (metadata, trigs_data.flatten(), quad_numbers, np.array(quads_data, dtype=np.int32)))
+        all_data = np.concatenate((metadata, trigs_data.ravel(), quad_numbers, quads_data.ravel()))
         self.elements[ElType.TRIG] = all_data
         self.num_elements[ElType.TRIG] += num_quads
         self.num_elements["quads"] = int(num_quads)
@@ -521,18 +514,9 @@ class MeshBuffers:
                 els = els[numbers]
             els_np = (els["np"] if "np" in els.dtype.names
                       else netgen.meshing.ElementNP[els["type"]])
-            for num_pts in (4, 5, 6, 8, 10):
-                eltype = ElType.from_dim_np(3, num_pts)
-                filtered = els[els_np == num_pts]
-                nels = len(filtered)
-                if nels == 0:
-                    continue
-                lo_num_pts = 4 if num_pts == 10 else num_pts
-                u32array = np.empty((nels, lo_num_pts + 2), dtype=np.uint32)
-                u32array[:, :lo_num_pts] = filtered["nodes"][:, :lo_num_pts] - POINTINDEX_BASE
-                u32array[:, lo_num_pts] = filtered["index"] - 1
-                self.elements[eltype] = u32array
-                self.num_elements[eltype] = len(filtered)
+            for num_pts in (5, 6, 8):
+                self.num_elements[ElType.from_dim_np(3, num_pts)] = np.count_nonzero(els_np == num_pts)
+            self.num_elements[ElType.TET] = np.count_nonzero(np.isin(els_np, (4, 10)))
 
             els_data = np.zeros((len(els), 5), dtype=np.int32)
 
@@ -540,58 +524,43 @@ class MeshBuffers:
                 els_data[:, :4] = els["nodes"][:, :4] - POINTINDEX_BASE
                 els_data[:, 4] = els["index"] - 1
 
-            rest_data = []
-
-            els_numbers = np.array(range(len(els)), dtype=np.int32)
-
-            rest_index = (
-                (els_np == 5) |
-                (els_np == 6) |
-                (els_np == 8)
-            )
-            np_vals = els_np
-
-            rest_mask = np.isin(np_vals, (5, 6, 8, 10))
-            rest_numbers = els_numbers[rest_mask]
-
-            n_pyra  = np.count_nonzero(np_vals == 5)
-            n_prims = np.count_nonzero(np_vals == 6)
-            n_hex   = np.count_nonzero(np_vals == 8)
+            n_pyra = np.count_nonzero(els_np == 5)
+            n_prims = np.count_nonzero(els_np == 6)
+            n_hex = np.count_nonzero(els_np == 8)
             n_tets = len(els) - n_pyra - n_prims - n_hex
 
             # Elements drawn with their true map, for instance layout
             true_map = _true_map_mask(els, mesh.Coordinates(), curve_order)
-            curved_ids = [np.flatnonzero(true_map & (np_vals == n)).astype(np.int32)
+            curved_ids = [np.flatnonzero(true_map & (els_np == n)).astype(np.int32)
                           for n in (4, 8, 6, 5)]
             n_curved_all = sum(len(ids) for ids in curved_ids)
+
+            rest_ids = np.flatnonzero(np.isin(els_np, (5, 6, 8))).astype(np.int32)
 
             # curved tets → curved hexes → curved prisms → curved pyramids → pyramids → prisms → hex
             element_numbers_sorted_by_type = np.concatenate([
                 *curved_ids,
-                rest_numbers[np_vals[rest_numbers] == 5],
-                rest_numbers[np_vals[rest_numbers] == 6],
-                rest_numbers[np_vals[rest_numbers] == 8],
+                rest_ids[els_np[rest_ids] == 5],
+                rest_ids[els_np[rest_ids] == 6],
+                rest_ids[els_np[rest_ids] == 8],
             ]).astype(np.int32)
-                                                
-            num_rests = np.sum(rest_index)
-            base_offset = 5 + len(els) * 5 + n_curved_all + num_rests
 
-            for i in range(len(els)):
-                np_val = els_np[i]
-
-                if np_val in (5, 6, 8):
-                    extra_nodes = [
-                        els["nodes"][i][j] - POINTINDEX_BASE for j in range(4, 4 + (np_val - 4))
-                    ]
-
-                    idx = els["index"][i] - 1
-                    offset = base_offset + len(rest_data)
-
-                    rest_data.extend([np_val, idx, *extra_nodes])
-                    els_data[i][4] = -offset
+            # pyramids, prisms, hexes: -offset of (np, index, extra vertices)
+            sizes = els_np[rest_ids].astype(np.int64) - 2
+            starts = np.cumsum(sizes) - sizes
+            rest_data = np.zeros(int(sizes.sum()), dtype=np.int32)
+            rest_data[starts] = els_np[rest_ids]
+            rest_data[starts + 1] = els_data[rest_ids, 4]
+            for k in range(4):
+                sel = els_np[rest_ids] > 4 + k
+                if not sel.any():
+                    break
+                rest_data[starts[sel] + 2 + k] = els["nodes"][rest_ids[sel], 4 + k] - POINTINDEX_BASE
+            base_offset = 5 + len(els) * 5 + n_curved_all + len(rest_ids)
+            els_data[rest_ids, 4] = -(base_offset + starts)
 
             metadata = np.array([len(els), n_tets, n_pyra, n_prims, n_hex], dtype=np.int32)
-            all_data = np.concatenate( (metadata, els_data.flatten(), element_numbers_sorted_by_type, np.array(rest_data, dtype=np.int32)))
+            all_data = np.concatenate((metadata, els_data.ravel(), element_numbers_sorted_by_type, rest_data))
             
             self.elements[ElType.TET] = all_data
             self.num_elements["faces"] = 4*len(els) + 4 * n_curved_all + 2 * n_pyra + 4 * n_prims + 8 * n_hex
