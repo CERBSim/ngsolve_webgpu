@@ -55,11 +55,13 @@ fn vertex_isosurface(@builtin(vertex_index) vertId: u32,
       J1 = points[1] - points[3];
       J2 = points[2] - points[3];
   }
+#ifdef MESH_DEFORMATION
   if(u_deformation_values_3d[0] != -1 && is_curved) {
       for(var xi = 0u; xi < 3u; xi++) {
           p[xi] += u_deformation_scale * evalTetComplex(&u_deformation_values_3d, trig.id, i32(xi), lam.xyz);
       }
   }
+#endif MESH_DEFORMATION
 
   // Normal from levelset gradient (smooth per-vertex, consistent orientation)
   let eps = 0.001;

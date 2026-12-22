@@ -717,7 +717,7 @@ class ClippingVectors(VectorRenderer):
         return bindings + [
             *self.__clipping.get_bindings(),
             BufferBinding(FunctionBinding.FUNCTION_VALUES_3D, buffers["data_3d"]),
-            BufferBinding(MeshBinding.DEFORMATION_3D_VALUES, deform_3d),
+            *([BufferBinding(MeshBinding.DEFORMATION_3D_VALUES, deform_3d)] if mesh_data.deformation_data else []),
             UniformBinding(24, self.u_ntets),
         ]
 
@@ -753,7 +753,7 @@ class ClippingVectors(VectorRenderer):
                      else dummy)
         count_bindings = [
             BufferBinding(MeshBinding.MESH_DATA, mesh_data.gpu_data),
-            BufferBinding(MeshBinding.DEFORMATION_3D_VALUES, deform_3d),
+            *([BufferBinding(MeshBinding.DEFORMATION_3D_VALUES, deform_3d)] if mesh_data.deformation_data else []),
             BufferBinding(21, self.u_nvectors, read_only=False),
             *self.__clipping.get_bindings(),
             *self._complex_settings.get_bindings(),
@@ -768,7 +768,7 @@ class ClippingVectors(VectorRenderer):
                 reuse=getattr(self, '_u_component', None))),
         ]
         count_defines = {"MODE": 0, "MAX_EVAL_ORDER": self.function_data.order, "MAX_EVAL_ORDER_VEC3": 1,
-                         **mesh_data.true_map_defines()}
+                         **mesh_data.true_map_defines(), **mesh_data.deformation_defines()}
         if self._region_visibility_enabled():
             count_bindings += self.region_visibility.get_bindings()
             count_defines["REGION_VISIBILITY"] = 1
@@ -788,7 +788,7 @@ class ClippingVectors(VectorRenderer):
 
         # Eval pass: MODE=1, NEED_EVAL - needs function data + output buffers
         eval_defines = {"MODE": 1, "NEED_EVAL": 1, "MAX_EVAL_ORDER": self.function_data.order, "MAX_EVAL_ORDER_VEC3": vec3_order,
-                        **mesh_data.true_map_defines()}
+                        **mesh_data.true_map_defines(), **mesh_data.deformation_defines()}
         if self.function_data.cf.is_complex:
             eval_defines["IS_COMPLEX"] = 1
         if self.scale_by_value:
@@ -851,6 +851,7 @@ class ClippingVectors(VectorRenderer):
             "MAX_EVAL_ORDER": self.function_data.order,
             "MAX_EVAL_ORDER_VEC3": mesh_data.get_shader_defines()["MAX_EVAL_ORDER_VEC3"],
             **mesh_data.true_map_defines(),
+            **mesh_data.deformation_defines(),
         }
         if self.function_data.cf.is_complex:
             defines["IS_COMPLEX"] = 1

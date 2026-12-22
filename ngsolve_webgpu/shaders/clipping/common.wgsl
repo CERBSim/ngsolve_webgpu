@@ -15,6 +15,7 @@ fn getTetPoints(ei: u32) -> array<vec3f, 4> {
             p[vi] = evalTrueMap(tet.np, u32(true_map), nodeRef(tet.np, tet.pi[vi]));
         }
     }
+#ifdef MESH_DEFORMATION
     if(u_deformation_values_3d[0] != -1) {
         for(var pi = 0; pi < 4; pi++) {
             for(var xi = 0; xi < 3; xi++) {
@@ -22,6 +23,7 @@ fn getTetPoints(ei: u32) -> array<vec3f, 4> {
             }
         }
     }
+#endif MESH_DEFORMATION
     return p;
 }
 
@@ -29,10 +31,12 @@ fn getTetPoints(ei: u32) -> array<vec3f, 4> {
 // including the deformation
 fn subTetPoint(ei: u32, tet: Tetrahedron, true_map: u32, lam: vec3f) -> vec3f {
     var p = evalTrueMap(tet.np, true_map, subTetRefCoord(tet, lam));
+#ifdef MESH_DEFORMATION
     if(u_deformation_values_3d[0] != -1) {
         for(var xi = 0; xi < 3; xi++) {
             p[xi] += u_deformation_scale * evalTetComplex(&u_deformation_values_3d, ei, xi, lam);
         }
     }
+#endif MESH_DEFORMATION
     return p;
 }

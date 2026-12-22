@@ -8,6 +8,9 @@ import numpy as np
 from webgpu.utils import buffer_from_array, uniform_from_array, write_array_to_buffer, BufferBinding, UniformBinding
 
 
+MAX_COPIES = 512
+
+
 class Symmetry:
     """Defines geometric symmetry operations for rendering full solutions
     computed on a reduced domain.
@@ -173,12 +176,15 @@ class Symmetry:
             List of bindings for slots 120 (transforms) and 121 (info).
         """
         gpu_data = self._get_gpu_data()
-        self._gpu_buffer = buffer_from_array(gpu_data, label="symmetry_transforms", reuse=self._gpu_buffer)
+        if self.n_copies > MAX_COPIES:
+            raise ValueError(f"at most {MAX_COPIES} symmetry copies, got {self.n_copies}")
+        gpu_data = np.concatenate([gpu_data, np.zeros(MAX_COPIES * 20 - len(gpu_data), dtype=np.float32)])
+        self._gpu_buffer = uniform_from_array(gpu_data, label="symmetry_transforms", reuse=self._gpu_buffer)
 
         info = np.array([self.n_copies, n_elements, 0, 0], dtype=np.uint32)
         self._info_buffer = uniform_from_array(info, label="symmetry_info", reuse=self._info_buffer)
 
         return [
-            BufferBinding(self.BINDING_TRANSFORMS, self._gpu_buffer),
+            UniformBinding(self.BINDING_TRANSFORMS, self._gpu_buffer),
             UniformBinding(self.BINDING_INFO, self._info_buffer),
         ]

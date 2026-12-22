@@ -341,6 +341,7 @@ class ClippingLIC(ClippingCF):
             "MAX_EVAL_ORDER_VEC3": self.shader_defines.get("MAX_EVAL_ORDER_VEC3", 1),
             "CLIPPING_SUBDIVISION": 1,
             **self.data.mesh_data.true_map_defines(),
+            **self.data.mesh_data.deformation_defines(),
         }
         if self.data.cf.is_complex:
             d["IS_COMPLEX"] = 1

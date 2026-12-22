@@ -72,11 +72,13 @@ fn vertex_clipping(@builtin(vertex_index) vertId: u32,
           p = p + lam[i] * points[i];
       }
   }
+#ifdef MESH_DEFORMATION
   if(u_deformation_values_3d[0] != -1 && is_curved) {
       for(var xi = 0u; xi < 3u; xi++) {
           p[xi] += u_deformation_scale * evalTetComplex(&u_deformation_values_3d, trig.id, i32(xi), lam.xyz);
       }
   }
+#endif MESH_DEFORMATION
   var n = u_clipping.plane.xyz;
 #ifdef SYMMETRY
   p = symApplyPosition(p, trigId_);
@@ -99,9 +101,11 @@ fn clipFragmentLam(ei: u32, lam_in: vec3f, p: vec3f) -> vec3f {
   return lam_in;
 #else SYMMETRY
   var lam = lam_in;
+#ifdef MESH_DEFORMATION
   if (u_deformation_values_3d[0] != -1) {
     return lam;
   }
+#endif MESH_DEFORMATION
   let tet = getTetrahedron(ei);
   let true_map = trueMapOffset(tet.id);
   if (true_map < 0) {

@@ -6,7 +6,8 @@ struct SymmetryTransform {
     _pad2: f32,
 };
 
-@group(0) @binding(120) var<storage> sym_transforms: array<SymmetryTransform>;
+// a uniform: storage buffers per shader stage are scarce
+@group(0) @binding(120) var<uniform> sym_transforms: array<SymmetryTransform, 512>;
 @group(0) @binding(121) var<uniform> sym_info: vec4<u32>; // x=n_copies, y=n_elements
 
 fn symGetElementIndex(instance_index: u32) -> u32 {

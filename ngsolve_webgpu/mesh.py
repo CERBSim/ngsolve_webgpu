@@ -1000,17 +1000,17 @@ class MeshData:
             BufferBinding(Binding.MESH_DATA, self.gpu_data),
             UniformBinding(Binding.DEFORMATION_SCALE, self._scale_buffer),
         ]
+        # only with MESH_DEFORMATION (deformation_defines): storage buffers are scarce
         if self._deformation_data is not None:
             bindings += [
                 BufferBinding(Binding.DEFORMATION_VALUES, self._deformation_data.gpu_2d or dummy),
                 BufferBinding(Binding.DEFORMATION_3D_VALUES, self._deformation_data.gpu_3d or dummy),
             ]
-        else:
-            bindings += [
-                BufferBinding(Binding.DEFORMATION_VALUES, dummy),
-                BufferBinding(Binding.DEFORMATION_3D_VALUES, dummy),
-            ]
         return bindings
+
+    def deformation_defines(self):
+        """Define of the shaders reading the deformation bound by get_bindings."""
+        return {"MESH_DEFORMATION": 1} if self._deformation_data is not None else {}
 
         
     def get_shader_defines(self):
@@ -1023,7 +1023,7 @@ class MeshData:
             "MAX_EVAL_ORDER": order,
             "MAX_EVAL_ORDER_VEC3": order,
         }
-        return defines | self.true_map_defines()
+        return defines | self.true_map_defines() | self.deformation_defines()
 
     def true_map_defines(self):
         """Defines specializing the true map code, compiling the generic one is slow.
@@ -1065,7 +1065,7 @@ class BaseMeshElements2d(Renderer):
 
         self._buffers = self.data.get_buffers()
         self.n_instances = self.data.num_elements[ElType.TRIG]
-        self.color_uniform = buffer_from_array(
+        self.color_uniform = uniform_from_array(
             np.array(self.color, dtype=np.float32), label="color_uniform", reuse=self.color_uniform
         )
 
@@ -1076,7 +1076,8 @@ class BaseMeshElements2d(Renderer):
             order = max(order, self.data.deformation_data.order)
 
         self.shader_defines = {"MAX_EVAL_ORDER": 1, "MAX_EVAL_ORDER_VEC3": order + 1,
-                               "HAS_SELECTION": 1}
+                               "HAS_SELECTION": 1,
+                               **getattr(self.data, "mesh_data", self.data).deformation_defines()}
         from .region_visibility import RegionVisibility
         RegionVisibility.apply(self, self.shader_defines)
         if self.symmetry:
@@ -1105,7 +1106,7 @@ class BaseMeshElements2d(Renderer):
             *RegionVisibility.bindings(self),
         ]
         if hasattr(self, "color_uniform"):
-            bindings.append(BufferBinding(54, self.color_uniform))
+            bindings.append(UniformBinding(54, self.color_uniform))
         if self.symmetry:
             bindings += self.symmetry.get_bindings(self.data.num_elements[ElType.TRIG])
         return bindings
