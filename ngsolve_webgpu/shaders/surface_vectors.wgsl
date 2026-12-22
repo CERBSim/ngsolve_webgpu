@@ -73,14 +73,17 @@ fn compute_surface_vectors(@builtin(global_invocation_id) id: vec3<u32>) {
               if (lam.x >= 0 && lam.y >= 0 && lam.x+lam.y <= 1)
                 {
                   var cp = p[0] + lam.x * (p[1] - p[0]) + lam.y * (p[2] - p[0]);
-                  let eval_lam = vec2f(1.0 - lam.x - lam.y, lam.x);
+                  // the first corner of a flat quad half is its lam = (0, 0), otherwise (1, 0)
+                  let flat_quad = tri.npElement == 4 && (mesh.is_curved & 1u) == 0u;
+                  let eval_lam = select(vec2f(1.0 - lam.x - lam.y, lam.x), lam, flat_quad);
                   var normal = n;
 #ifdef MESH_DEFORMATION
                   // the grid lives on the undeformed surface, the arrows move with it
                   if (u_deformation_values_2d[0] != -1.) {
                     let d = u_deformation_scale * evalTrigVec3GradComplex(&u_deformation_values_2d, trigId, eval_lam, 0u);
                     cp += d[0];
-                    normal = cross(p[0] - p[2] + d[1], p[1] - p[2] + d[2]);
+                    let origin = select(2, 0, flat_quad);
+                    normal = cross(p[(origin + 1) % 3] - p[origin] + d[1], p[(origin + 2) % 3] - p[origin] + d[2]);
                   }
 #endif MESH_DEFORMATION
                   cp += u_grid.y * 0.5 * gridsize * normalize(normal);
