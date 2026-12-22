@@ -110,7 +110,7 @@ class TestFacetRendering:
             gv = [v.nr for v in el.vertices]
             vp = np.array([list(mesh[v].point) for v in el.vertices])
             for g in range(4):
-                coeffs = renderer._facet_data[3 + (el_idx*4+g)*ndof : 3 + (el_idx*4+g+1)*ndof]
+                coeffs = renderer._facet_data[5 + (el_idx*4+g)*ndof : 5 + (el_idx*4+g+1)*ndof]
                 # Face g: vertices are all except local vertex g, sorted by global index
                 face_locals = [i for i in range(4) if i != g]
                 face_locals.sort(key=lambda i: gv[i])

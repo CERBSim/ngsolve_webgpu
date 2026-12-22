@@ -13,7 +13,7 @@ from webgpu.utils import (
 )
 from webgpu.webgpu_api import PrimitiveTopology
 
-from .cf import apply_blockwise, vandermonde_1d, vandermonde_trig
+from .cf import apply_blockwise, trig_header, vandermonde_1d, vandermonde_trig
 from .mesh import MeshData, MeshElements3d
 
 
@@ -326,10 +326,8 @@ class FacetCFRenderer3D(MeshElements3d):
         self._minval = float(np.min(vals))
         self._maxval = float(np.max(vals))
 
-        # Pack function buffer: [ncomp, order, is_complex] [values...]
-        header = np.array(
-            [comps, order, 1.0 if is_complex else 0.0], dtype=np.float32
-        )
+        # Pack function buffer: [ncomp, order, is_complex, quad order, n_trigs] [values...]
+        header = trig_header(comps, order, is_complex, order, n_faces)
         values = func_bernstein.reshape(-1)
         self._facet_data = np.concatenate([header, values])
 

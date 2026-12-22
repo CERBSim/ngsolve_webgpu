@@ -81,7 +81,7 @@ fn vertexFacetNumber(@builtin(vertex_index) vertexId: u32, @builtin(instance_ind
 
 @vertex
 fn vertexSurfaceElementNumber(@builtin(vertex_index) vertexId: u32, @builtin(instance_index) entityId: u32) -> FontFragmentInput {
-    let tri = loadTriangle(entityId);
+    let tri = loadTriangleRow(entityId, false);
     let p = (tri.p[0] + tri.p[1] + tri.p[2]) / 3.0;
     return renderNumber(p, entityId + u_number_offset, vertexId);
 }
@@ -103,7 +103,7 @@ fn vertexSegmentNumber(@builtin(vertex_index) vertexId: u32, @builtin(instance_i
 
 @vertex
 fn vertexSurfaceIndex(@builtin(vertex_index) vertexId: u32, @builtin(instance_index) entityId: u32) -> FontFragmentInput {
-    let tri = loadTriangle(entityId);
+    let tri = loadTriangleRow(entityId, false);
     let p = (tri.p[0] + tri.p[1] + tri.p[2]) / 3.0;
     return renderNumber(p, tri.index + u_number_offset, vertexId);
 }

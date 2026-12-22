@@ -184,7 +184,7 @@ fn fragmentTrig(input: VertexOutput2d) -> @location(0) vec4<f32> {
     let p = &u_function_values_2d;
     let lam = correctQuadLam(input.lam, input.lam_prod, input.quad_ab);
     let value = evalTrig(p, input.instanceId, u_function_component, lam) * input.value_sign;
-    var color = applyHighlight(getColor(value), input.instanceId, input.index);
+    var color = applyHighlight(getColor(value), input.id, input.index);
     if(color.a < 0.01) {
         discard;
     }
@@ -342,7 +342,7 @@ fn fragment2dElement(input: VertexOutput2d) -> @location(0) vec4<f32> {
 #ifdef TRANSPARENT_PASS
   if (color.a >= 1.0) { discard; }
 #endif TRANSPARENT_PASS
-  return lightCalcColor(input.p, input.n, applyHighlight(color, input.instanceId, input.index));
+  return lightCalcColor(input.p, input.n, applyHighlight(color, input.id, input.index));
 }
 
 #ifdef SELECT_PIPELINE
@@ -354,7 +354,7 @@ fn fragment2dElement(input: VertexOutput2d) -> @location(0) vec4<f32> {
     if(color.a < 0.01) {
       discard;
     }
-    return vec4<u32>(@RENDER_OBJECT_ID@, bitcast<u32>(input.fragPosition.z), input.instanceId, input.index);
+    return vec4<u32>(@RENDER_OBJECT_ID@, bitcast<u32>(input.fragPosition.z), input.id, input.index);
 }
 #endif SELECT_PIPELINE
 

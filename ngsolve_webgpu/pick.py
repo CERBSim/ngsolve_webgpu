@@ -55,7 +55,7 @@ class MeshPickResult:
     Decodes the raw SelectEvent user_data (2 x uint32) written by
     select2dElement / select3dElement / select_clipping shaders:
 
-    * channel 2 = element instance id
+    * channel 2 = element number among the drawn ones (a quad once, not per half)
     * channel 3 = region index (0-based)
     """
 

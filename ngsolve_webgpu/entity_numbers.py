@@ -74,7 +74,7 @@ class EntityNumbers(Renderer):
         elif self.entity == "facets":
             self._update_facets()
         elif self.entity == "surface_elements":
-            self.n_instances = self.data.num_elements[ElType.TRIG]
+            self.n_instances = self.data.num_elements[ElType.TRIG] - self.data.num_elements.get("quads", 0)
         elif self.entity in ("volume_elements", "volume_indices"):
             n = 0
             for et in (ElType.TET, ElType.HEX, ElType.PRISM, ElType.PYRAMID):
@@ -83,7 +83,7 @@ class EntityNumbers(Renderer):
         elif self.entity in ("segments", "segment_indices"):
             self._update_segments()
         elif self.entity == "surface_indices":
-            self.n_instances = self.data.num_elements[ElType.TRIG]
+            self.n_instances = self.data.num_elements[ElType.TRIG] - self.data.num_elements.get("quads", 0)
 
     def _update_edges(self):
         """Build edge connectivity buffer from NGSolve mesh."""

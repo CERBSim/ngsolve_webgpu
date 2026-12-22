@@ -52,7 +52,7 @@ def test_multidim_frames_and_range(webgpu_env, square):
     assert np.isclose(cmap.minval, 0) and np.isclose(cmap.maxval, 4)
 
     frames = [np.frombuffer(b, dtype=np.float32) for b in anim.frames[0]["data_2d"]]
-    assert np.allclose(frames[2][3:], 3 * frames[0][3:])  # values scale with k + 1
+    assert np.allclose(frames[2][5:], 3 * frames[0][5:])  # values scale with k + 1
 
 
 def test_multidim_interaction_config(webgpu_env, square):

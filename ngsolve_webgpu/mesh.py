@@ -482,7 +482,9 @@ class MeshBuffers:
                                             + 2 * np.arange(num_quads, dtype=np.int32))
 
         metadata = np.array([len(trigs), num_quads], dtype=np.int32)
-        all_data = np.concatenate((metadata, trigs_data.ravel(), quad_numbers, quads_data.ravel()))
+        # with quads: the rows of the trigs, see triangleRow in mesh/utils.wgsl
+        trig_numbers = np.flatnonzero(trigs_np != 4).astype(np.int32) if num_quads else quad_numbers
+        all_data = np.concatenate((metadata, trigs_data.ravel(), quad_numbers, quads_data.ravel(), trig_numbers))
         self.elements[ElType.TRIG] = all_data
         self.num_elements[ElType.TRIG] += num_quads
         self.num_elements["quads"] = int(num_quads)

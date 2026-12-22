@@ -265,16 +265,14 @@ class VectorRenderer(ShapeRenderer):
             BufferBinding(21, self.u_nvectors, read_only=False),
             UniformBinding(31, self.u_grid_spacing),
         ]
-        count_defines = {}
         if self._region_visibility_enabled():
             count_bindings += self.region_visibility.get_bindings()
-            count_defines["REGION_VISIBILITY"] = 1
         run_compute_shader(
             read_shader_file(count_shader),
             count_bindings,
             n_work_groups,
             entry_point=self.compute_entry_point,
-            defines=count_defines,
+            defines=self._eval_order_defines(),
         )
         self.n_vectors = int(read_buffer(self.u_nvectors, np.uint32)[0])
         write_array_to_buffer(self.u_nvectors, np.array([0], dtype=np.uint32))

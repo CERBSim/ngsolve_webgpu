@@ -63,21 +63,32 @@ fn getVertex(vertexId: u32) -> vec3f {
     );
 }
 
+// Instances are the trigs, then both halves of each quad: (row, second half)
+fn triangleRow(instanceId: u32) -> vec2u {
+    let o = mesh.offset_2d_data;
+    let n = bitcast<u32>(mesh.data[o]);
+    let nq = bitcast<u32>(mesh.data[o + 1u]);
+    let nt = n - nq;
+    if (instanceId < nt) {
+        if (nq == 0u) {
+            return vec2u(instanceId, 0u);
+        }
+        return vec2u(bitcast<u32>(mesh.data[o + 2u + 4u * n + 3u * nq + instanceId]), 0u);
+    }
+    let k = instanceId - nt;
+    return vec2u(bitcast<u32>(mesh.data[o + 2u + 4u * n + k / 2u]), k % 2u);
+}
+
 fn loadTriangle(instanceId: u32) -> Triangle {
+    let r = triangleRow(instanceId);
+    return loadTriangleRow(r.x, r.y == 1u);
+}
+
+fn loadTriangleRow(trigId: u32, isSecondTrigOfQuad: bool) -> Triangle {
     let MESHDATA_OFFSET : u32 = 2;
     var tri: Triangle;
 
-    var trigId = instanceId;
-    
     let offset_2d = mesh.offset_2d_data;
-    
-    let numElements = bitcast<u32>(mesh.data[offset_2d]);
-
-    let isSecondTrigOfQuad = (trigId >= numElements);
-    if(isSecondTrigOfQuad) {
-      trigId = trigId - numElements;
-      trigId = bitcast<u32>(mesh.data[offset_2d + MESHDATA_OFFSET + numElements*4 + trigId]);
-    }
 
     tri.nr = trigId;
 

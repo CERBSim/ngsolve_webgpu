@@ -230,7 +230,7 @@ fn evaluate_lic_field_surface(@builtin(global_invocation_id) id: vec3<u32>) {
             continue;
         }
 #endif REGION_VISIBILITY
-        let trigId = tri.nr;
+        let trigId = instanceId;
 
         // World positions of the three corners (curvature-aware, like the renderer).
         var wp: array<vec3f, 3>;

@@ -1,4 +1,5 @@
 #import ngsolve/mesh/utils
+#import ngsolve/eval/trig_layout
 #import ngsolve/region_visibility
 
 @group(0) @binding(21) var<storage, read_write> count_vectors: atomic<u32>;
@@ -8,11 +9,15 @@
 // Avoids importing eval/trig which would declare extra storage bindings.
 fn evalCurvedPos(id: u32, lam: vec2f) -> vec3f {
     let offset_ = mesh.offset_curvature_2d;
-    let order = i32(mesh.data[offset_ + 1]);
     let ncomp = u32(mesh.data[offset_ + 0]);
-    let ndof = u32((order + 1) * (order + 2) / 2);
     let stride = ncomp;
-    let offset = offset_ + ndof * id * stride + 3u;
+    let block = trigBlock(&mesh.data, offset_, id, stride);
+    if (block.quad != 0u) {
+        return evalQuadVec3Grad(&mesh.data, block, stride, false, false, lam)[0];
+    }
+    let order = block.order;
+    let ndof = block.ndof;
+    let offset = block.start;
     let b = vec3f(lam.x, lam.y, 1.0 - lam.x - lam.y);
     let dy = order + 1;
 

@@ -137,71 +137,92 @@ def _mask_blocks(pmat, els, region, bitarray, extra):
     return np.concatenate(parts)
 
 
-def evaluate_cf(cf, mesh, order, el2d_bitarray=None):
-    """Evaluate a coefficient function on a mesh and returns the values as a flat array, ready to copy to the GPU as storage buffer.
-    The first three entries are the function dimension, the polynomial order, and the is_complex flag.
-    el2d_bitarray: only these surface elements (over all of them), as drawn by MeshBuffers.
-    """
+def surface_region(mesh):
+    """The region whose elements are the drawn surface elements of *mesh*
+    (an ngsolve Mesh or Region)."""
     import ngsolve as ngs
-    import ngsolve.webgui
-    comps = cf.dim
-    is_complex = cf.is_complex
-    int_points = ngsolve.webgui._make_trig(order)
-    ndof = len(int_points)
-    
-    make_rule = lambda pts: ngs.IntegrationRule(pts, [0] * len(pts))
-    
-    trig_rule = make_rule(int_points)
-    
-    ibmat = np.array(_get_bernstein_matrix_trig(order, trig_rule).I)
 
-    quad_points = ngsolve.webgui._make_quad(order)
-    quad_rule1 = make_rule(quad_points[:ndof])
-    quad_rule2 = make_rule(quad_points[ndof:])
-    
     if isinstance(mesh, ngs.Region):
         if mesh.VB() == ngs.VOL and mesh.mesh.dim == 3:
-            region = mesh.Boundaries()
-        else:
-            region = mesh
-    else:
-        region = mesh.Materials(".*")
-        if mesh.dim == 3:
-            region = mesh.Boundaries(".*")
-    with ngs.TaskManager():
-        pts = region.mesh.MapToAllElements({ngs.ET.TRIG: trig_rule, ngs.ET.QUAD: quad_rule1}, region)
-        pmat = cf(pts)
-        
-    with ngs.TaskManager():
-        pts2 = region.mesh.MapToAllElements({ngs.ET.QUAD: quad_rule2}, region)
-        pmat2 = cf(pts2)
-    
-    pmat = np.concatenate((pmat, pmat2), axis=0)
-    pmat = pmat.reshape(-1, ndof, comps)
-    if el2d_bitarray is not None:
-        pmat = _mask_blocks(pmat, region.mesh.ngmesh.Elements2D().NumPy(), region,
-                            el2d_bitarray, [(4, 8)])
+            return mesh.Boundaries()
+        return mesh
+    return mesh.Boundaries(".*") if mesh.dim == 3 else mesh.Materials(".*")
 
+
+def _trig_bernstein(order):
+    import ngsolve as ngs
+    import ngsolve.webgui
+
+    pts = ngsolve.webgui._make_trig(order)
+    rule = ngs.IntegrationRule(pts, [0] * len(pts))
+    return rule, np.array(_get_bernstein_matrix_trig(order, rule).I)
+
+
+def evaluate_cf(cf, mesh, order, el2d_bitarray=None):
+    """Evaluate a coefficient function on the surface elements of a mesh or region
+    as a flat float32 array, ready to copy to the GPU as storage buffer.
+    Header [dim, order, is_complex, quad order, number of trigs], then Bernstein
+    coefficients: the trigs at *order*, then the quads as tensor product at
+    *order*, index ix + (order+1) iy, each in element order.
+    el2d_bitarray: only these surface elements (over all of them), as drawn by MeshBuffers.
+    """
+    import netgen.meshing
+    import ngsolve as ngs
+
+    comps = cf.dim
+    is_complex = cf.is_complex
+    region = surface_region(mesh)
+    els = region.mesh.ngmesh.Elements2D().NumPy()
+    in_region = np.isin(els["index"], np.flatnonzero(region.Mask()) + 1)
+    is_quad = netgen.meshing.ElementNP[els["type"][in_region]] == 4
+    keep = None if el2d_bitarray is None else np.array(el2d_bitarray, dtype=bool)[in_region]
+
+    trig_rule, ibmat = _trig_bernstein(order)
+    with ngs.TaskManager():
+        trigs = cf(region.mesh.MapToAllElements({ngs.ET.TRIG: trig_rule}, region))
+    trigs = trigs.reshape(-1, len(trig_rule), comps)
+    if keep is not None:
+        trigs = trigs[keep[~is_quad]]
+    blocks = [(ibmat, trigs)]
+
+    if is_quad.any():
+        n = order
+        pts = [(ix / n, iy / n) for iy in range(n + 1) for ix in range(n + 1)]
+        quad_rule = ngs.IntegrationRule(pts, [0] * len(pts))
+        with ngs.TaskManager():
+            quads = cf(region.mesh.MapToAllElements({ngs.ET.QUAD: quad_rule}, region))
+        quads = quads.reshape(-1, len(pts), comps)
+        if keep is not None:
+            quads = quads[keep[is_quad]]
+        V1d = vandermonde_1d(n)
+        blocks.append((np.kron(V1d, V1d), quads))
+
+    vals = np.concatenate([b.reshape(-1, comps) for _, b in blocks])
     if is_complex:
-        # For complex: compute min/max from absolute values
-        pmat_abs = np.abs(pmat)  # element-wise absolute value
-        minval = np.min(pmat_abs, axis=(0, 1))
-        maxval = np.max(pmat_abs, axis=(0, 1))
+        absvals = np.abs(vals)
+        minval = absvals.min(axis=0)
+        maxval = absvals.max(axis=0)
         if comps > 1:
             # a vector component is shown signed (real part at some phase)
             minval = -maxval
-        norm = np.linalg.norm(pmat_abs, axis=2)
-        minval = [float(np.min(norm))] + [float(v) for v in minval]
-        maxval = [float(np.max(norm))] + [float(v) for v in maxval]
+        norm = np.linalg.norm(absvals, axis=1)
     else:
-        minval = np.min(pmat.real, axis=(0, 1))
-        maxval = np.max(pmat.real, axis=(0, 1))
-        norm = np.linalg.norm(pmat.real, axis=2)
-        minval = [float(np.min(norm))] + [float(v) for v in minval]
-        maxval = [float(np.max(norm))] + [float(v) for v in maxval]
+        minval = vals.real.min(axis=0)
+        maxval = vals.real.max(axis=0)
+        norm = np.linalg.norm(vals.real, axis=1)
+    minval = [float(norm.min())] + [float(v) for v in minval]
+    maxval = [float(norm.max())] + [float(v) for v in maxval]
 
-    ret = _bernstein_values(ibmat, pmat, (comps, order, 1.0 if is_complex else 0.0))
+    header = trig_header(comps, order, is_complex, order, len(blocks[0][1]))
+    ret = np.concatenate([header] + [_bernstein_values(B, b, ()) for B, b in blocks])
     return ret, minval, maxval
+
+
+def trig_header(comps, order, is_complex, quad_order, n_trigs):
+    """Header of 2D data (eval/trig.wgsl), the trig count stored as u32."""
+    header = np.array([comps, order, 1.0 if is_complex else 0.0, quad_order, 0], np.float32)
+    header.view(np.uint32)[4] = n_trigs
+    return header
 
 
 def _bernstein_values(B, pmat, header):
@@ -449,11 +470,9 @@ class FunctionData:
 
     def _create_data(self):
         self.order = self._base_order
-        if self.mesh_data.num_elements.get("quads", 0):
-            self.order = 2 * self._base_order
         try:
             self.data_2d, self.minval, self.maxval = evaluate_cf(
-                self.cf, self.mesh_data.reg_or_mesh, self.order, self.mesh_data.el2d_bitarray
+                self.cf, self.mesh_data.reg_or_mesh, self._base_order, self.mesh_data.el2d_bitarray
             )
         except Exception:
             # Fallback: try BoundaryFromVolumeCF for volume-only CFs (e.g. MaterialCF)
@@ -461,7 +480,7 @@ class FunctionData:
                 import ngsolve as ngs
                 cf_bnd = ngs.BoundaryFromVolumeCF(self.cf)
                 self.data_2d, self.minval, self.maxval = evaluate_cf(
-                    cf_bnd, self.mesh_data.reg_or_mesh, self.order, self.mesh_data.el2d_bitarray
+                    cf_bnd, self.mesh_data.reg_or_mesh, self._base_order, self.mesh_data.el2d_bitarray
                 )
             except Exception:
                 self.data_2d = None
