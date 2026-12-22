@@ -122,8 +122,11 @@ class ClippingCF(Renderer):
     def update(self, options: RenderOptions):
         self.data.update(options)
         if self.data.data_3d is None:
+            # nothing to cut, also not exported
             self.active = False
+            self.n_instances = 0
             return
+        self.n_instances = max(self.n_instances, 1)
         self.shader_defines = self.data.mesh_data.get_shader_defines()
         # elements with a true map are cut on 8^levels children of their sub-tets,
         # which also resolves the curvature of the cut, 2^levels ~ mesh subdivision
