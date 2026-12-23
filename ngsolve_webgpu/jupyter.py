@@ -467,7 +467,8 @@ class NGSolveScene(Scene):
         if settings.camera != CameraSettings():
             settings.camera.apply(self.options.camera, pmin, pmax)
         settings.light.apply(self.options.light)
-        self.render_objects = objs
+        with self._update_lock:  # not during a render
+            self.render_objects = objs
         self.bounding_box = (pmin, pmax)
         self._set_draw(call, settings, self._size)
         if self.canvas is not None:
