@@ -4,6 +4,7 @@
 #import ngsolve/eval/hex
 #import ngsolve/eval/prism
 #import ngsolve/eval/pyramid
+#import ngsolve/eval/bernstein_direct
 
 // Node index → reference tet barycentric coordinates
 // NGSolve convention: ref (0,0,0)→node3, (1,0,0)→node0, (0,1,0)→node1, (0,0,1)→node2
@@ -113,10 +114,10 @@ fn evalTrueMapGrad(np: u32, coeff_start: u32, ref_coord: vec3f) -> mat4x3f {
 
 fn evalTrueMap(np: u32, coeff_start: u32, ref_coord: vec3f) -> vec3f {
     let order = trueMapOrder();
-    if (np == 5u) { return evalPyramidVec3At(coeff_start, order, ref_coord); }
-    if (np == 6u) { return evalPrismVec3At(coeff_start, order, ref_coord); }
-    if (np == 8u) { return evalHexVec3At(coeff_start, order, ref_coord); }
-    return evalTetVec3AtDirect(coeff_start, order, ref_coord);
+    if (np == 5u) { return evalHexVec3Direct(coeff_start, order, _pyramidCollapsed(ref_coord)); }
+    if (np == 6u) { return evalPrismVec3Direct(coeff_start, order, ref_coord); }
+    if (np == 8u) { return evalHexVec3Direct(coeff_start, order, ref_coord); }
+    return evalTetVec3Direct(coeff_start, order, ref_coord);
 }
 
 #endif TRUE_MAP_ORDER1
