@@ -155,7 +155,7 @@ fn vertexWireframe2d(@builtin(vertex_index) vertexId: u32, @builtin(instance_ind
                 lam = vec2f(1.0, 0.0);
             }
         }
-        position = evalTrigVec3(&mesh.data, trigId, lam, mesh.offset_curvature_2d);
+        position = evalTrigVec3(&mesh_geo.data, curvatureBlock2d(trigId), lam, mesh_geo.offset_curvature_2d);
       }
 #ifdef MESH_DEFORMATION
     if (u_deformation_values_2d[0] != -1.) {
@@ -440,7 +440,7 @@ fn calcTrig(tri: Triangle, vertexId: u32, instanceId: u32, rawInstanceId: u32)
 
         var pos_and_gradients = mat3x3<f32>(vec3f(0.0), vec3f(0.0), vec3f(0.0));
         if ((mesh.is_curved & 1u) != 0u) {
-            pos_and_gradients = evalTrigVec3Grad(&mesh.data, instanceId, lam, mesh.offset_curvature_2d);
+            pos_and_gradients = evalTrigVec3Grad(&mesh_geo.data, curvatureBlock2d(instanceId), lam, mesh_geo.offset_curvature_2d);
         } else {
             let t = elementTangents(tri, lam);
             pos_and_gradients = mat3x3<f32>(elementPosGrid(tri, ij, subdivision, lam), t[0], t[1]);

@@ -42,7 +42,7 @@ fn evalPrismVec3At(coeff_start: u32, order: i32, lam: vec3f) -> vec3f {
     var v: array<vec3f, N_DOFS_PRISM_VEC3>;
     for (var i = 0u; i < ndof; i++) {
         let base = coeff_start + i * 3u;
-        v[i] = vec3f(mesh.data[base], mesh.data[base + 1u], mesh.data[base + 2u]);
+        v[i] = vec3f(mesh_geo.data[base], mesh_geo.data[base + 1u], mesh_geo.data[base + 2u]);
     }
 
     // Reduce z: 1D de Casteljau over z-layers for each triangle DOF
@@ -69,7 +69,7 @@ fn evalPrismVec3GradAt(coeff_start: u32, order: i32, lam: vec3f) -> mat4x3f {
     var v: array<vec3f, N_DOFS_PRISM_VEC3>;
     for (var i = 0u; i < ndof; i++) {
         let base = coeff_start + i * 3u;
-        v[i] = vec3f(mesh.data[base], mesh.data[base + 1u], mesh.data[base + 2u]);
+        v[i] = vec3f(mesh_geo.data[base], mesh_geo.data[base + 1u], mesh_geo.data[base + 2u]);
     }
 
     // --- dF/dz: z-differences for each trig DOF, then reduce ---

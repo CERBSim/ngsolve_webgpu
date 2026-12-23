@@ -19,9 +19,9 @@ fn compute_surface_vectors(@builtin(global_invocation_id) id: vec3<u32>) {
     var p = tri.p;
 
     if ((mesh.is_curved & 1u) != 0u) {
-      p[0] = evalTrigVec3(&mesh.data, trigId, vec2f(1.0, 0.0), mesh.offset_curvature_2d);
-      p[1] = evalTrigVec3(&mesh.data, trigId, vec2f(0.0, 1.0), mesh.offset_curvature_2d);
-      p[2] = evalTrigVec3(&mesh.data, trigId, vec2f(0.0, 0.0), mesh.offset_curvature_2d);
+      p[0] = evalTrigVec3(&mesh_geo.data, curvatureBlock2d(trigId), vec2f(1.0, 0.0), mesh_geo.offset_curvature_2d);
+      p[1] = evalTrigVec3(&mesh_geo.data, curvatureBlock2d(trigId), vec2f(0.0, 1.0), mesh_geo.offset_curvature_2d);
+      p[2] = evalTrigVec3(&mesh_geo.data, curvatureBlock2d(trigId), vec2f(0.0, 0.0), mesh_geo.offset_curvature_2d);
     }
 
     let gridsize = 2.0 * u_grid.x;

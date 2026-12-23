@@ -89,6 +89,7 @@ class Binding:
     """Binding numbers for uniforms in shader code in uniforms.wgsl"""
 
     MESH_DATA = 110
+    MESH_GEOMETRY = 111
     SUBDIVISION = 15
     DEFORMATION_VALUES = 16
     DEFORMATION_SCALE = 17
@@ -147,12 +148,12 @@ ElTypes2D = [ElType.TRIG, ElType.QUAD]
 ElTypes3D = [ElType.TET, ElType.HEX, ElType.PRISM, ElType.PYRAMID]
 
 class _MeshMetaData(ct.Structure):
+    """Header of the per view "mesh" buffer (MeshData in mesh/utils.wgsl)."""
     _fields_ = [
-        ("offset_vertices", ct.c_uint32),
         ("offset_2d_data", ct.c_uint32),
         ("offset_3d_data", ct.c_uint32),
-        ("offset_curvature_2d", ct.c_uint32),
-        ("offset_curvature_3d", ct.c_uint32),
+        ("offset_map_2d", ct.c_uint32),
+        ("offset_map_3d", ct.c_uint32),
         ("num_verts", ct.c_uint32),
         ("num_segments", ct.c_uint32),
         ("num_trigs", ct.c_uint32),
@@ -162,6 +163,17 @@ class _MeshMetaData(ct.Structure):
         ("num_prisms", ct.c_uint32),
         ("num_hexes", ct.c_uint32),
         ("is_curved", ct.c_uint32),
+        ("num_curved_3d", ct.c_uint32),
+    ]
+
+
+class _MeshGeometryMetaData(ct.Structure):
+    """Header of the shared "mesh_geometry" buffer (MeshGeometry in mesh/utils.wgsl)."""
+    _fields_ = [
+        ("offset_curvature_2d", ct.c_uint32),
+        ("offset_curvature_3d", ct.c_uint32),
+        ("num_3d_elements", ct.c_uint32),
+        ("padding", ct.c_uint32),
     ]
 
 _shared_mesh_buffers = weakref.WeakValueDictionary()
@@ -171,6 +183,164 @@ def shared_mesh_buffers(mesh):
     """The shared MeshBuffers of a mesh and of its regions."""
     ngmesh = getattr(mesh, "ngmesh", mesh)
     return [b for b in list(_shared_mesh_buffers.values()) if b.mesh is ngmesh]
+
+
+def _curvature_3d(ngs_mesh, mesh, order):
+    """Bernstein coefficients of the true map for the elements drawn with it
+    (tet, hex, prism, pyramid), see _true_map_mask."""
+    import ngsolve as ngs
+    from .cf import (apply_blockwise, get_3d_intrules, vandermonde_3d,
+                     vandermonde_hex, vandermonde_prism,
+                     get_hex_intrule, get_prism_intrule, get_pyramid_intrule)
+
+    els = mesh.Elements3D().NumPy()
+    n_total = len(els)
+    if n_total == 0:
+        return None
+
+    np_vals = (els["np"] if "np" in els.dtype.names
+               else netgen.meshing.ElementNP[els["type"]])
+    coords = np.array(mesh.Coordinates())
+    true_map = _true_map_mask(els, coords, order)
+    lookup = np.full(n_total, -1, dtype=np.int32)
+    all_coeffs = []
+    running_offset = 0
+
+    cf = ngs.CF((ngs.x, ngs.y, ngs.z))
+    region = ngs_mesh.Materials(".*")
+
+    # pyramids: hex polynomial in the collapsed coordinates (x/(1-z), y/(1-z), z)
+    for nv, et, rule, V_inv in (
+        (4, ngs.ET.TET, get_3d_intrules(order)[ngs.ET.TET], vandermonde_3d(order)),
+        (8, ngs.ET.HEX, get_hex_intrule(order), vandermonde_hex(order)),
+        (6, ngs.ET.PRISM, get_prism_intrule(order), vandermonde_prism(order)),
+        (5, ngs.ET.PYRAMID, get_pyramid_intrule(order), vandermonde_hex(order)),
+    ):
+        ids = np.flatnonzero(true_map & (np_vals == nv))
+        if len(ids) == 0:
+            continue
+        ndof = len(rule)
+        if order == 1:
+            # the vertex map, exact and independent of PML transformations
+            ref = np.array([ip.point for ip in rule])
+            verts = coords[els["nodes"][ids, :nv].astype(np.int64) - POINTINDEX_BASE]
+            pmat = apply_blockwise(_p1_shapes(nv, ref), verts)
+        else:
+            with ngs.TaskManager():
+                pts = region.mesh.MapToAllElements({et: rule}, region)
+                pmat = cf(pts).reshape(-1, ndof, 3)
+            pmat = pmat[true_map[np_vals == nv]]
+        coeffs = apply_blockwise(V_inv, pmat).astype(np.float32)
+        lookup[ids] = running_offset + ndof * 3 * np.arange(len(ids))
+        running_offset += ndof * 3 * len(ids)
+        all_coeffs.append(coeffs.reshape(-1))
+
+    n_curved = int(np.sum(lookup >= 0))
+    header = np.array([order, n_curved], dtype=np.int32)
+    if n_curved == 0:
+        return np.concatenate([header, lookup])
+    else:
+        flat_coeffs = np.concatenate(all_coeffs).astype(np.float32).view(np.int32)
+        return np.concatenate([header, lookup, flat_coeffs])
+
+
+_mesh_stores = weakref.WeakValueDictionary()
+_mesh_stores_lock = threading.Lock()
+
+
+class MeshStore:
+    """Data of one netgen mesh shared by all its views (MeshBuffers) in one GPU
+    buffer: the vertices and the curvature of all surface and volume elements.
+    Views reach it through maps from their elements to the global ones. The
+    curvature order and the volume data only ever grow."""
+
+    def __init__(self, mesh):
+        self.mesh = mesh
+        self.lock = threading.RLock()
+        self.order = 1
+        self.need_3d = False
+        self.data = None
+        self.cpu_data = None
+        self.gpu_data = None
+        self._gpu_dirty = True
+
+    @staticmethod
+    def get(mesh):
+        with _mesh_stores_lock:
+            store = _mesh_stores.get(id(mesh))
+            if store is None or store.mesh is not mesh:
+                store = _mesh_stores[id(mesh)] = MeshStore(mesh)
+            return store
+
+    def update(self, order, need_3d, ngs_mesh):
+        """The data for at least curvature *order* (and the volume elements)."""
+        with self.lock:
+            self.order = max(self.order, order)
+            self.need_3d = self.need_3d or need_3d
+            key = (self.mesh._timestamp, self.order, self.need_3d)
+            if self.data is None or self.data.key != key:
+                self._create_data(key, ngs_mesh)
+            return self.data
+
+    def _create_data(self, key, ngs_mesh):
+        from types import SimpleNamespace
+
+        mesh = self.mesh
+        version = self.data.version + 1 if self.data is not None else 0
+        d = SimpleNamespace(key=key, version=version, order=self.order)
+        is_quad = netgen.meshing.ElementNP[mesh.Elements2D().NumPy()["type"]] == 4
+        d.trig_rank = (np.cumsum(~is_quad) - 1).astype(np.uint32)
+        d.quad_rank = (np.cumsum(is_quad) - 1).astype(np.uint32)
+        d.n_trigs = int(np.count_nonzero(~is_quad))
+        # after the elements: during live meshing all their vertices exist
+        vertices = np.array(mesh.Coordinates(), dtype=np.float32)
+        if vertices.shape[1] == 2:
+            vertices = np.hstack((vertices, np.zeros((len(vertices), 1), dtype=np.float32)))
+        d.vertices = vertices
+
+        d.curvature_2d = None
+        if self.order > 1:
+            import ngsolve as ngs
+            from .cf import evaluate_cf
+
+            d.curvature_2d = evaluate_cf(ngs.CF((ngs.x, ngs.y, ngs.z)), ngs_mesh, self.order)[0]
+        d.curvature_3d = d.true_map = None
+        n_3d = len(mesh.Elements3D().NumPy()) if self.need_3d else 0
+        if n_3d:
+            d.curvature_3d = _curvature_3d(ngs_mesh, mesh, self.order)
+            lookup = d.curvature_3d[2 : 2 + n_3d]
+            d.true_map = lookup >= 0
+            if not d.true_map.any():
+                d.curvature_3d = None
+
+        meta = _MeshGeometryMetaData()
+        meta.num_3d_elements = n_3d
+        parts = [vertices.ravel()]
+        meta.offset_curvature_2d = meta.offset_curvature_3d = vertices.size
+        if d.curvature_2d is not None:
+            parts.append(d.curvature_2d)
+            meta.offset_curvature_3d += len(d.curvature_2d)
+        if d.curvature_3d is not None:
+            parts.append(d.curvature_3d.view(np.float32))
+        self.cpu_data = bytes(meta) + np.concatenate(parts).astype(np.float32).tobytes()
+        self._gpu_dirty = True
+        self.data = d
+
+    def get_buffer(self):
+        with self.lock:
+            if self._gpu_dirty or self.gpu_data is None:
+                self.gpu_data = buffer_from_array(
+                    self.cpu_data, label="mesh_geometry", reuse=self.gpu_data
+                )
+                self._gpu_dirty = False
+            return self.gpu_data
+
+
+class _Curvature2d:
+    """Order of the surface curvature data a view reads from its MeshStore."""
+
+    def __init__(self, order):
+        self.order = order
 
 
 class MeshBuffers:
@@ -230,6 +400,8 @@ class MeshBuffers:
         self._subdivision = None
         self._extra_order = 1
         self._update_lock = threading.RLock()
+        self._store = MeshStore.get(self.mesh)
+        self._store_version = -1
 
     @staticmethod
     def get_shared(mesh, el2d_bitarray=None, el3d_bitarray=None):
@@ -396,109 +568,48 @@ class MeshBuffers:
 
     @property
     def needs_update(self):
-        return self._timestamp < 0 or self._last_mesh_timestamp != self.mesh._timestamp
+        return (self._timestamp < 0 or self._last_mesh_timestamp != self.mesh._timestamp
+                or self._store.data is None or self._store_version != self._store.data.version)
 
     @check_timestamp
     def update(self, options: RenderOptions):
         # prevent recursion
         self._timestamp = options.timestamp
         with self._update_lock:
-            if self._last_mesh_timestamp != self.mesh._timestamp:
+            if self.needs_update:
                 self._create_data()
 
-                if self.curvature_data:
-                    self.curvature_data.update(options)
-
-                curvature_2d = b''
-                if self.curvature_data and self.curvature_data.data_2d is not None:
-                    self.elements["curvature_2d"] = self.curvature_data.data_2d
-                    curvature_2d = self.curvature_data.data_2d.tobytes()
-                else:
-                    self.elements["curvature_2d"] = np.array([0], dtype=np.float32)
-                    self.mesh_metadata.is_curved &= ~1
-                self.gpu_elements.pop("curvature_2d", None)
-                curvature_3d = b''
-                if self.curvature_3d_data is not None:
-                    curvature_3d = self.curvature_3d_data.tobytes()
-                    self.mesh_metadata.offset_curvature_3d = (
-                        self.mesh_metadata.offset_curvature_2d + len(curvature_2d) // 4
-                    )
-                vertices = self.elements['vertices'].tobytes()
-                data_2d = self.elements[ElType.TRIG].tobytes()
-                data_3d = b''
-                if self.need_3d:
-                    data_3d = self.elements[ElType.TET].tobytes()
-                self.cpu_data = bytes(self.mesh_metadata) + vertices + data_2d + data_3d + curvature_2d + curvature_3d
-                self._gpu_dirty = True
-
     def _create_data(self):
-        # TODO: implement other element types than triangles
-        # TODO: handle region correctly to draw only part of the mesh
-        
         mesh = self.mesh
-        
         self.num_elements = {eltype: 0 for eltype in ElType}
         self.elements = {}
         self.gpu_elements = {}
 
-        # Read elements before vertices so that during live meshing the
-        # vertex array is guaranteed to be large enough for all element
-        # indices (netgen adds vertices before the elements that reference
-        # them).
-
-        # Trigs TODO: Quads
-        trigs = mesh.Elements2D().NumPy()
+        # elements before the vertices (read by the store): during live meshing
+        # all their vertices exist
         numbers = self.element_numbers(2)
-        if numbers is not None:
-            trigs = trigs[numbers]
-        self.num_elements[ElType.TRIG] = len(trigs)
-
-        trigs_data = np.zeros((len(trigs), 4), dtype=np.int32)
-
-        # an empty element array has nodes of width 0
-        if len(trigs):
-            trigs_data[:, :3] = trigs["nodes"][:, :3] - POINTINDEX_BASE
-            trigs_data[:, 3] = trigs["index"] - 1
-        # trigs_data = trigs_data.flatten()
-
-        # append fourth point for quads
-
-        # triangle data
-        # pi0, pi1, pi2, index, pi0, pi1, pi2, pi3, index, ....
-        # quad in "triangle" data
-        # pi0, pi1, pi2, -offset
-        # at offset:
-        # pi3, index
-
-        trigs_np = (trigs["np"] if "np" in trigs.dtype.names
-                    else netgen.meshing.ElementNP[trigs["type"]])
-        quad_numbers = np.flatnonzero(trigs_np == 4).astype(np.int32)
-        num_quads = len(quad_numbers)
-        quads_data = np.zeros((num_quads, 2), dtype=np.int32)
-        if num_quads:
-            quads_data[:, 0] = trigs["nodes"][quad_numbers, 3] - POINTINDEX_BASE
-            quads_data[:, 1] = trigs_data[quad_numbers, 3]
-            trigs_data[quad_numbers, 3] = -(2 + num_quads + 4 * len(trigs)
-                                            + 2 * np.arange(num_quads, dtype=np.int32))
-
-        metadata = np.array([len(trigs), num_quads], dtype=np.int32)
-        # with quads: the rows of the trigs, see triangleRow in mesh/utils.wgsl
-        trig_numbers = np.flatnonzero(trigs_np != 4).astype(np.int32) if num_quads else quad_numbers
-        all_data = np.concatenate((metadata, trigs_data.ravel(), quad_numbers, quads_data.ravel(), trig_numbers))
-        self.elements[ElType.TRIG] = all_data
-        self.num_elements[ElType.TRIG] += num_quads
-        self.num_elements["quads"] = int(num_quads)
-
-        # Vertices (read after elements for lock-free live meshing safety)
-        nv = len(mesh.Points())
-        self.num_elements["vertices"] = nv
-        vertices = np.array(mesh.Coordinates(), dtype=np.float32)
-        if vertices.shape[1] == 2:
-            vertices = np.hstack((vertices, np.zeros((nv, 1), dtype=np.float32)))
-
-        self.pmin = np.min(vertices, axis=0)
-        self.pmax = np.max(vertices, axis=0)
-        self.elements["vertices"] = vertices
+        trigs = self._selected_elements(2)
+        n = len(trigs)
+        is_quad = netgen.meshing.ElementNP[trigs["type"]] == 4
+        quad_rows = np.flatnonzero(is_quad).astype(np.int32)
+        trig_rows = np.flatnonzero(~is_quad).astype(np.int32)
+        nq = len(quad_rows)
+        # rows: pi0, pi1, pi2, index; quads have -offset of (pi3, index) instead
+        # of the index; instances: the trigs, then both halves of each quad
+        rows = np.zeros((n, 4), dtype=np.int32)
+        quad_data = np.zeros((nq, 2), dtype=np.int32)
+        if n:
+            rows[:, :3] = trigs["nodes"][:, :3] - POINTINDEX_BASE
+            rows[:, 3] = trigs["index"] - 1
+        if nq:
+            quad_data[:, 0] = trigs["nodes"][quad_rows, 3] - POINTINDEX_BASE
+            quad_data[:, 1] = rows[quad_rows, 3]
+            rows[quad_rows, 3] = -(2 + nq + 4 * n + 2 * np.arange(nq, dtype=np.int32))
+        data_2d = np.concatenate([np.array([n, nq], dtype=np.int32), rows.ravel(), quad_rows,
+                                  quad_data.ravel(), trig_rows if nq else trig_rows[:0]])
+        self.elements[ElType.TRIG] = data_2d
+        self.num_elements[ElType.TRIG] = n + nq
+        self.num_elements["quads"] = int(nq)
 
         try:
             curve_order = mesh.GetCurveOrder()
@@ -506,22 +617,34 @@ class MeshBuffers:
             curve_order = 1
             print("Mesh has no curve order, using 1, update NGSolve/Netgen to detect curved meshes")
         curve_order = max(curve_order, self._extra_order)
+        store = self._store.update(curve_order, self.need_3d, self.ngs_mesh)
+        self._store_version = store.version
+        nv = len(store.vertices)
+        self.num_elements["vertices"] = nv
+        self.elements["vertices"] = store.vertices
+        self.pmin = np.min(store.vertices, axis=0) if nv else np.zeros(3)
+        self.pmax = np.max(store.vertices, axis=0) if nv else np.zeros(3)
 
-        # 3d Elements
+        # local block (instance) -> global block of the surface curvature
+        glob = np.arange(n) if numbers is None else numbers
+        map_2d = np.concatenate([
+            store.trig_rank[glob[trig_rows]],
+            store.n_trigs + 2 * np.repeat(store.quad_rank[glob[quad_rows]], 2) + np.tile([0, 1], nq),
+        ]).astype(np.uint32)
+
+        data_3d = np.zeros(0, dtype=np.int32)
+        map_3d = np.zeros(0, dtype=np.uint32)
         n_curved_all = 0
         if self.need_3d:
-            els = mesh.Elements3D().NumPy()
             numbers = self.element_numbers(3)
-            if numbers is not None:
-                els = els[numbers]
-            els_np = (els["np"] if "np" in els.dtype.names
-                      else netgen.meshing.ElementNP[els["type"]])
+            els = self._selected_elements(3)
+            els_np = netgen.meshing.ElementNP[els["type"]]
+            map_3d = (np.arange(len(els)) if numbers is None else numbers).astype(np.uint32)
             for num_pts in (5, 6, 8):
-                self.num_elements[ElType.from_dim_np(3, num_pts)] = np.count_nonzero(els_np == num_pts)
-            self.num_elements[ElType.TET] = np.count_nonzero(np.isin(els_np, (4, 10)))
+                self.num_elements[ElType.from_dim_np(3, num_pts)] = int(np.count_nonzero(els_np == num_pts))
+            self.num_elements[ElType.TET] = int(np.count_nonzero(np.isin(els_np, (4, 10))))
 
             els_data = np.zeros((len(els), 5), dtype=np.int32)
-
             if len(els):
                 els_data[:, :4] = els["nodes"][:, :4] - POINTINDEX_BASE
                 els_data[:, 4] = els["index"] - 1
@@ -531,12 +654,12 @@ class MeshBuffers:
             n_hex = np.count_nonzero(els_np == 8)
             n_tets = len(els) - n_pyra - n_prims - n_hex
 
-            # Elements drawn with their true map, for instance layout
-            true_map = _true_map_mask(els, mesh.Coordinates(), curve_order)
+            # elements drawn with their true map, for instance layout
+            true_map = (np.zeros(len(els), dtype=bool) if store.curvature_3d is None
+                        else store.true_map[map_3d])
             curved_ids = [np.flatnonzero(true_map & (els_np == n)).astype(np.int32)
                           for n in (4, 8, 6, 5)]
             n_curved_all = sum(len(ids) for ids in curved_ids)
-
             rest_ids = np.flatnonzero(np.isin(els_np, (5, 6, 8))).astype(np.int32)
 
             # curved tets → curved hexes → curved prisms → curved pyramids → pyramids → prisms → hex
@@ -562,26 +685,17 @@ class MeshBuffers:
             els_data[rest_ids, 4] = -(base_offset + starts)
 
             metadata = np.array([len(els), n_tets, n_pyra, n_prims, n_hex], dtype=np.int32)
-            all_data = np.concatenate((metadata, els_data.ravel(), element_numbers_sorted_by_type, rest_data))
-            
-            self.elements[ElType.TET] = all_data
+            data_3d = np.concatenate((metadata, els_data.ravel(), element_numbers_sorted_by_type, rest_data))
+            self.elements[ElType.TET] = data_3d
             self.num_elements["faces"] = 4*len(els) + 4 * n_curved_all + 2 * n_pyra + 4 * n_prims + 8 * n_hex
             self.num_elements["tets"] = len(els) + n_pyra + 2 * n_prims + 5 * n_hex
             self.num_elements["n_3d_elements"] = len(els)
 
-        if curve_order > 1:
-            import ngsolve as ngs
-
-            from .cf import FunctionData
-
-            cf = ngs.CF((ngs.x, ngs.y, ngs.z))
-            self.curvature_data = FunctionData(self, cf, curve_order)
-        else:
-            self.curvature_data = None
+        self.curvature_data = None
+        if curve_order > 1 and store.curvature_2d is not None:
+            self.curvature_data = _Curvature2d(store.order)
         # sparse 3D curvature data for the elements drawn with their true map only
-        self.curvature_3d_data = None
-        if self.need_3d and n_curved_all > 0:
-            self._compute_curvature_3d(mesh, curve_order)
+        self.curvature_3d_data = store.curvature_3d if n_curved_all > 0 else None
         if self._subdivision is None:
             order = curve_order
             if order > 3:
@@ -595,99 +709,28 @@ class MeshBuffers:
         for key in self.num_elements:
             self.num_elements[key] = int(self.num_elements[key])
 
-        mesh_metadata = _MeshMetaData()
-        mesh_metadata.num_verts = nv
-        mesh_metadata.num_segments = 0
-        mesh_metadata.num_trigs = len(trigs)
-        mesh_metadata.num_quads = num_quads
-        mesh_metadata.num_tets = 0
-        mesh_metadata.num_pyramids = 0
-        mesh_metadata.num_prisms = 0
-        mesh_metadata.num_hexes = 0
-        
-        mesh_metadata.offset_vertices = 0
-        vertices = self.elements['vertices'].tobytes()
-        data_2d = self.elements[ElType.TRIG].tobytes()
-        mesh_metadata.offset_2d_data = mesh_metadata.offset_vertices + len(vertices)//4
-        mesh_metadata.offset_3d_data = mesh_metadata.offset_2d_data + len(data_2d)//4
-        
-        data_3d = b''
-        
+        meta = _MeshMetaData()
+        meta.num_verts = nv
+        meta.num_trigs = n
+        meta.num_quads = nq
         if self.need_3d:
-            mesh_metadata.num_tets = self.num_elements[ElType.TET]
-            mesh_metadata.num_pyramids = self.num_elements[ElType.PYRAMID]
-            mesh_metadata.num_prisms = self.num_elements[ElType.PRISM]
-            mesh_metadata.num_hexes = self.num_elements[ElType.HEX]
-            data_3d = self.elements[ElType.TET].tobytes()
-            
-        mesh_metadata.offset_curvature_2d = mesh_metadata.offset_3d_data + len(data_3d)//4
-        mesh_metadata.offset_curvature_3d = mesh_metadata.offset_curvature_2d  # updated below if data exists
+            meta.num_tets = self.num_elements[ElType.TET]
+            meta.num_pyramids = self.num_elements[ElType.PYRAMID]
+            meta.num_prisms = self.num_elements[ElType.PRISM]
+            meta.num_hexes = self.num_elements[ElType.HEX]
+        meta.offset_2d_data = 0
+        meta.offset_3d_data = len(data_2d)
+        meta.offset_map_2d = meta.offset_3d_data + len(data_3d)
+        meta.offset_map_3d = meta.offset_map_2d + len(map_2d)
         # bit 0: 2D curvature data, bit 1: 3D curvature data
-        mesh_metadata.is_curved = ((0 if self.curvature_data is None else 1)
-                                   | (0 if self.curvature_3d_data is None else 2))
-    
-        self.mesh_metadata = mesh_metadata
-
+        meta.is_curved = ((0 if self.curvature_data is None else 1)
+                          | (0 if self.curvature_3d_data is None else 2))
+        meta.num_curved_3d = n_curved_all
+        self.mesh_metadata = meta
+        self.cpu_data = bytes(meta) + np.concatenate(
+            [data_2d.view(np.uint32), data_3d.view(np.uint32), map_2d, map_3d]).tobytes()
+        self._gpu_dirty = True
         self._last_mesh_timestamp = mesh._timestamp
-
-    def _compute_curvature_3d(self, mesh, order):
-        """Compute Bernstein coefficients of the true map for the elements drawn with it
-        (tet, hex, prism, pyramid), see _true_map_mask."""
-        import ngsolve as ngs
-        from .cf import (apply_blockwise, get_3d_intrules, vandermonde_3d,
-                         vandermonde_hex, vandermonde_prism,
-                         get_hex_intrule, get_prism_intrule, get_pyramid_intrule)
-
-        els = mesh.Elements3D().NumPy()
-        n_total = len(els)
-        if n_total == 0:
-            self.curvature_3d_data = None
-            return
-
-        np_vals = (els["np"] if "np" in els.dtype.names
-                   else netgen.meshing.ElementNP[els["type"]])
-        coords = np.array(mesh.Coordinates())
-        true_map = _true_map_mask(els, coords, order)
-        lookup = np.full(n_total, -1, dtype=np.int32)
-        all_coeffs = []
-        running_offset = 0
-
-        cf = ngs.CF((ngs.x, ngs.y, ngs.z))
-        region = self.ngs_mesh.Materials(".*")
-
-        # pyramids: hex polynomial in the collapsed coordinates (x/(1-z), y/(1-z), z)
-        for nv, et, rule, V_inv in (
-            (4, ngs.ET.TET, get_3d_intrules(order)[ngs.ET.TET], vandermonde_3d(order)),
-            (8, ngs.ET.HEX, get_hex_intrule(order), vandermonde_hex(order)),
-            (6, ngs.ET.PRISM, get_prism_intrule(order), vandermonde_prism(order)),
-            (5, ngs.ET.PYRAMID, get_pyramid_intrule(order), vandermonde_hex(order)),
-        ):
-            ids = np.flatnonzero(true_map & (np_vals == nv))
-            if len(ids) == 0:
-                continue
-            ndof = len(rule)
-            if order == 1:
-                # the vertex map, exact and independent of PML transformations
-                ref = np.array([ip.point for ip in rule])
-                verts = coords[els["nodes"][ids, :nv].astype(np.int64) - POINTINDEX_BASE]
-                pmat = apply_blockwise(_p1_shapes(nv, ref), verts)
-            else:
-                with ngs.TaskManager():
-                    pts = region.mesh.MapToAllElements({et: rule}, region)
-                    pmat = cf(pts).reshape(-1, ndof, 3)
-                pmat = pmat[true_map[np_vals == nv]]
-            coeffs = apply_blockwise(V_inv, pmat).astype(np.float32)
-            lookup[ids] = running_offset + ndof * 3 * np.arange(len(ids))
-            running_offset += ndof * 3 * len(ids)
-            all_coeffs.append(coeffs.reshape(-1))
-
-        n_curved = int(np.sum(lookup >= 0))
-        header = np.array([order, n_curved], dtype=np.int32)
-        if n_curved == 0:
-            self.curvature_3d_data = np.concatenate([header, lookup])
-        else:
-            flat_coeffs = np.concatenate(all_coeffs).astype(np.float32).view(np.int32)
-            self.curvature_3d_data = np.concatenate([header, lookup, flat_coeffs])
 
     def _selected_elements(self, dim):
         els = (self.mesh.Elements2D() if dim == 2 else self.mesh.Elements3D()).NumPy()
@@ -720,14 +763,6 @@ class MeshBuffers:
                     reuse=self.gpu_data,
                 )
                 self._gpu_dirty = False
-
-            for eltype in self.elements:
-                if eltype not in self.gpu_elements:
-                    self.gpu_elements[eltype] = buffer_from_array(
-                        self.elements[eltype],
-                        label="mesh_" + str(eltype),
-                        reuse=self.gpu_elements.get(eltype, None),
-                    )
             if "subdivision" not in self.gpu_elements:
                 self.gpu_elements["subdivision"] = uniform_from_array(
                     np.array([self.subdivision], dtype=np.uint32),
@@ -737,8 +772,13 @@ class MeshBuffers:
 
             result = self.gpu_elements.copy()
             result["mesh"] = self.gpu_data
+            result["mesh_geometry"] = self._store.get_buffer()
 
         return result
+
+    @property
+    def geometry_gpu_data(self):
+        return self._store.gpu_data
 
 
 class MeshData:
@@ -834,6 +874,13 @@ class MeshData:
     @property
     def gpu_data(self):
         return self.mesh_buffers.gpu_data
+
+    def mesh_bindings(self):
+        """Bindings of the view's element data and the mesh geometry shared by all views."""
+        return [
+            BufferBinding(Binding.MESH_DATA, self.gpu_data),
+            BufferBinding(Binding.MESH_GEOMETRY, self.mesh_buffers.geometry_gpu_data),
+        ]
 
     @property
     def curvature_data(self):
@@ -968,7 +1015,7 @@ class MeshData:
     def get_bindings(self):
         dummy = self._dummy_buffer
         bindings = [
-            BufferBinding(Binding.MESH_DATA, self.gpu_data),
+            *self.mesh_bindings(),
             UniformBinding(Binding.DEFORMATION_SCALE, self._scale_buffer),
         ]
         # only with MESH_DEFORMATION (deformation_defines): storage buffers are scarce

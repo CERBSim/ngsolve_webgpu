@@ -8,12 +8,12 @@
 // Inline curved position evaluation using mesh curvature data (de Casteljau).
 // Avoids importing eval/trig which would declare extra storage bindings.
 fn evalCurvedPos(id: u32, lam: vec2f) -> vec3f {
-    let offset_ = mesh.offset_curvature_2d;
-    let ncomp = u32(mesh.data[offset_ + 0]);
+    let offset_ = mesh_geo.offset_curvature_2d;
+    let ncomp = u32(mesh_geo.data[offset_ + 0]);
     let stride = ncomp;
-    let block = trigBlock(&mesh.data, offset_, id, stride);
+    let block = trigBlock(&mesh_geo.data, offset_, curvatureBlock2d(id), stride);
     if (block.quad != 0u) {
-        return evalQuadVec3Grad(&mesh.data, block, stride, false, false, lam)[0];
+        return evalQuadVec3Grad(&mesh_geo.data, block, stride, false, false, lam)[0];
     }
     let order = block.order;
     let ndof = block.ndof;
@@ -23,9 +23,9 @@ fn evalCurvedPos(id: u32, lam: vec2f) -> vec3f {
 
     var w: array<vec3f, 15>;
     for (var i: u32 = 0u; i < min(ndof, 15u); i++) {
-        w[i] = vec3f(mesh.data[offset + i * stride],
-                     mesh.data[offset + i * stride + 1],
-                     mesh.data[offset + i * stride + 2]);
+        w[i] = vec3f(mesh_geo.data[offset + i * stride],
+                     mesh_geo.data[offset + i * stride + 1],
+                     mesh_geo.data[offset + i * stride + 2]);
     }
 
     for (var n = order; n > 0; n--) {

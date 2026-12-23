@@ -392,7 +392,8 @@ class ClippingLIC(ClippingCF):
         # can be rejected as "binding not used".
         #
         # evaluate_lic_field shares clipping/compute.wgsl's clipTet/getTetPoints
-        # closure, so it touches the same geometry bindings — mesh(110),
+        # closure, so it touches the same geometry bindings — mesh(110), shared
+        # mesh geometry(111),
         # deformation-scale(17), deformation-3d(18), clipping(1) — plus complex(56)
         # (reached statically via getTetPoints -> evalTetComplex) and, unlike the
         # clip-fill shader, function-values-3d(13) and component(55) for evalTet on
@@ -400,7 +401,7 @@ class ClippingLIC(ClippingCF):
         # camera uniform (0) for cameraMapPoint. It does NOT use deformation-2d(16),
         # the tet counter (21), the cut-trig output (24) or u_ntets(22), so those
         # are excluded.
-        EVAL_REFERENCED = {110, 17, 18, 13, 1, 56, 34}
+        EVAL_REFERENCED = {110, 111, 17, 18, 13, 1, 56, 34}
         eval_bindings = [b for b in self.get_bindings(compute=True) if b.nr in EVAL_REFERENCED]
         eval_bindings += self.gpu_objects.settings.get_bindings()       # 55 u_function_component
         eval_bindings += self._lic_uniforms.get_bindings()              # 40 u_lic
@@ -689,7 +690,7 @@ class SurfaceLIC(CFRenderer):
         )
 
         # Stage 1b: rasterise the surface vector field into the field texture.
-        # evaluate_lic_field_surface statically references only mesh(110),
+        # evaluate_lic_field_surface statically references only mesh(110, 111),
         # function-values-2d(10), the LIC uniform(40), the camera(0) and the field
         # output texture(41) — hand run_compute_shader exactly that minimal set
         # (a superset can be rejected as "binding not used"). Build it explicitly
@@ -698,7 +699,7 @@ class SurfaceLIC(CFRenderer):
         # only initialises AFTER this update() runs.
         eval_bindings = [
             b for b in self.data.mesh_data.get_bindings()
-            if getattr(b, "nr", None) == 110                            # 110 mesh
+            if getattr(b, "nr", None) in (110, 111)                     # mesh, shared geometry
         ]
         eval_bindings += [BufferBinding(Binding.FUNCTION_VALUES_2D, self._buffers["data_2d"])]
         eval_bindings += self._lic_uniforms.get_bindings()              # 40 u_lic

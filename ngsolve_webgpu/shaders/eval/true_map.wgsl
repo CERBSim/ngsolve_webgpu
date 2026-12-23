@@ -34,7 +34,7 @@ fn nodeRef(np: u32, i: u32) -> vec3f {
     return NODE_REF[i];
 }
 
-// Start of the true map coefficients of 3D element elementId in mesh.data,
+// Start of the true map coefficients of 3D element elementId in mesh_geo.data,
 // -1 if the element is drawn with straight sub-tets.
 fn trueMapOffset(elementId: u32) -> i32 {
 #ifdef TRUE_MAP_NONE
@@ -43,21 +43,17 @@ fn trueMapOffset(elementId: u32) -> i32 {
     if ((mesh.is_curved & 2u) == 0u) {
         return -1;
     }
-    let oc3d = mesh.offset_curvature_3d;
-    if (bitcast<i32>(mesh.data[oc3d + 1u]) <= 0) {
-        return -1;
-    }
-    let lookup_val = bitcast<i32>(mesh.data[oc3d + 2u + elementId]);
+    let oc3d = mesh_geo.offset_curvature_3d;
+    let lookup_val = bitcast<i32>(mesh_geo.data[oc3d + 2u + globalElement3d(elementId)]);
     if (lookup_val < 0) {
         return -1;
     }
-    let n_total = bitcast<u32>(mesh.data[mesh.offset_3d_data]);
-    return i32(oc3d + 2u + n_total) + lookup_val;
+    return i32(oc3d + 2u + mesh_geo.num_3d_elements) + lookup_val;
 #endif TRUE_MAP_NONE
 }
 
 fn trueMapOrder() -> i32 {
-    return bitcast<i32>(mesh.data[mesh.offset_curvature_3d]);
+    return bitcast<i32>(mesh_geo.data[mesh_geo.offset_curvature_3d]);
 }
 
 // True map and its derivatives in reference coordinates: mat4x3f(pos, dF/dx, dF/dy, dF/dz)
@@ -65,7 +61,7 @@ fn trueMapOrder() -> i32 {
 // all true maps are P1 (curve order 1): closed forms, much cheaper to compile than de Casteljau
 fn _trueMapCoeff(coeff_start: u32, i: u32) -> vec3f {
     let b = coeff_start + 3u * i;
-    return vec3f(mesh.data[b], mesh.data[b + 1u], mesh.data[b + 2u]);
+    return vec3f(mesh_geo.data[b], mesh_geo.data[b + 1u], mesh_geo.data[b + 2u]);
 }
 
 // trilinear on [0,1]^3, coefficient ix + 2 iy + 4 iz

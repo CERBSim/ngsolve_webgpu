@@ -17,7 +17,7 @@ fn evalHexVec3At(coeff_start: u32, order: i32, lam: vec3f) -> vec3f {
     var v: array<vec3f, N_DOFS_HEX_VEC3>;
     for (var i = 0u; i < ndof; i++) {
         let base = coeff_start + i * 3u;
-        v[i] = vec3f(mesh.data[base], mesh.data[base + 1u], mesh.data[base + 2u]);
+        v[i] = vec3f(mesh_geo.data[base], mesh_geo.data[base + 1u], mesh_geo.data[base + 2u]);
     }
 
     // Phase 1: reduce z
@@ -62,7 +62,7 @@ fn evalHexVec3GradAt(coeff_start: u32, order: i32, lam: vec3f) -> mat4x3f {
     var v: array<vec3f, N_DOFS_HEX_VEC3>;
     for (var i = 0u; i < ndof; i++) {
         let base = coeff_start + i * 3u;
-        v[i] = vec3f(mesh.data[base], mesh.data[base + 1u], mesh.data[base + 2u]);
+        v[i] = vec3f(mesh_geo.data[base], mesh_geo.data[base + 1u], mesh_geo.data[base + 2u]);
     }
 
     // --- dF/dz: z-differences, then full 3-phase de Casteljau on (n-1,n,n) ---

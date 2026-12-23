@@ -2,11 +2,10 @@
 @group(0) @binding(20) var<uniform> u_mesh : MeshUniforms;
 
 struct MeshData {
-    offset_vertices: u32,
     offset_2d_data: u32,
     offset_3d_data: u32,
-    offset_curvature_2d: u32,
-    offset_curvature_3d: u32,
+    offset_map_2d: u32,
+    offset_map_3d: u32,
     num_verts: u32,
     num_segments: u32,
     num_trigs: u32,
@@ -16,6 +15,19 @@ struct MeshData {
     num_prisms: u32,
     num_hexes: u32,
     is_curved: u32,
+    num_curved_3d: u32,
+    data: array<f32>,
+};
+
+// Shared by all views of a mesh: vertices, then the curvature of all surface
+// and volume elements, addressed with global numbers (see the maps in MeshData)
+@group(0) @binding(111) var<storage> mesh_geo : MeshGeometry;
+
+struct MeshGeometry {
+    offset_curvature_2d: u32,
+    offset_curvature_3d: u32,
+    num_3d_elements: u32,
+    padding: u32,
     data: array<f32>,
 };
 
@@ -54,13 +66,23 @@ struct Tetrahedron {
 }
 
 fn getVertex(vertexId: u32) -> vec3f {
-    let offset = mesh.offset_vertices + 3 * vertexId;
-    
+    let offset = 3 * vertexId;
+
     return vec3f(
-        mesh.data[offset],
-        mesh.data[offset + 1],
-        mesh.data[offset + 2]
+        mesh_geo.data[offset],
+        mesh_geo.data[offset + 1],
+        mesh_geo.data[offset + 2]
     );
+}
+
+// Block of the surface curvature (in mesh_geo) of the triangle instance id
+fn curvatureBlock2d(instanceId: u32) -> u32 {
+    return bitcast<u32>(mesh.data[mesh.offset_map_2d + instanceId]);
+}
+
+// Number of the 3D element elementId among all of the mesh
+fn globalElement3d(elementId: u32) -> u32 {
+    return bitcast<u32>(mesh.data[mesh.offset_map_3d + elementId]);
 }
 
 // Instances are the trigs, then both halves of each quad: (row, second half)
@@ -218,10 +240,7 @@ fn getTetrahedron(tetId: u32) -> Tetrahedron {
         let hex_start = num_pyramids + 2u * num_prisms;
         
         // Skip curved element entries at front of sorted array
-        var n_curved_offset = 0u;
-        if ((mesh.is_curved & 2u) != 0u) {
-            n_curved_offset = bitcast<u32>(mesh.data[mesh.offset_curvature_3d + 1u]);
-        }
+        let n_curved_offset = mesh.num_curved_3d;
         
         var extraElemId = elId-n_els;
         

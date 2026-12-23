@@ -38,10 +38,7 @@ fn decodeFaceInstance(instanceId: u32) -> FaceInfo {
     let numHex = bitcast<u32>(mesh.data[offset_3d + 4u]);
     let IDX = offset_3d + 5u + 5u * numElements;  // INDEX_SORTED_BY_TYPE
 
-    var nCurved = 0u;
-    if ((mesh.is_curved & 2u) != 0u) {
-        nCurved = bitcast<u32>(mesh.data[mesh.offset_curvature_3d + 1u]);
-    }
+    let nCurved = mesh.num_curved_3d;
 
     let extraStart = 4u * numElements;
     let curvedEnd = extraStart + 4u * nCurved;

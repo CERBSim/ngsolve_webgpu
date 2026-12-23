@@ -517,7 +517,7 @@ class FieldLines(Renderer):
 
     def get_compute_bindings(self):
         return [
-            BufferBinding(MeshBinding.MESH_DATA, self.data.mesh_data.gpu_data),
+            *self.data.mesh_data.mesh_bindings(),
             BufferBinding(13, self.data.gpu_3d),
             *self.gpu_objects.complex_settings.get_bindings(),
             *self.uniforms.get_bindings(),

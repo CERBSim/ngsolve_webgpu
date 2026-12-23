@@ -66,16 +66,16 @@ fn evalTetVec3AtDirect(coeff_start: u32, order: i32, lam: vec3f) -> vec3f {
     var v: array<vec3f, N_DOFS_TET_VEC3>;
     for (var i = 0u; i < ndof; i++) {
         let base = coeff_start + i * 3u;
-        v[i] = vec3f(mesh.data[base], mesh.data[base + 1u], mesh.data[base + 2u]);
+        v[i] = vec3f(mesh_geo.data[base], mesh_geo.data[base + 1u], mesh_geo.data[base + 2u]);
     }
     return _evalTetVec3DeCasteljau(&v, order, lam);
 }
 
-// Evaluate tet vec3 Bernstein at given element, reading from mesh.data
+// Evaluate tet vec3 Bernstein at given element, reading from mesh_geo.data
 // n_total: total number of 3D elements (needed to skip lookup table)
 // local_id: curved element local index (from lookup)
 fn evalTetVec3At(offset_: u32, n_total: u32, local_id: u32, ndof: u32, lam: vec3f) -> vec3f {
-    let order = bitcast<i32>(mesh.data[offset_]);
+    let order = bitcast<i32>(mesh_geo.data[offset_]);
     let coeff_start = offset_ + 2u + n_total + local_id * ndof * 3u;
     return evalTetVec3AtDirect(coeff_start, order, lam);
 }
@@ -86,7 +86,7 @@ fn evalTetVec3GradAtDirect(coeff_start: u32, order: i32, lam: vec3f) -> mat4x3f 
     var v: array<vec3f, N_DOFS_TET_VEC3>;
     for (var i = 0u; i < ndof; i++) {
         let base = coeff_start + i * 3u;
-        v[i] = vec3f(mesh.data[base], mesh.data[base + 1u], mesh.data[base + 2u]);
+        v[i] = vec3f(mesh_geo.data[base], mesh_geo.data[base + 1u], mesh_geo.data[base + 2u]);
     }
 
     // Evaluate position
@@ -131,7 +131,7 @@ fn evalTetVec3GradAtDirect(coeff_start: u32, order: i32, lam: vec3f) -> mat4x3f 
 // Gradient: returns [position, dF/dx, dF/dy, dF/dz] packed as mat4x3
 // Uses derivative of Bernstein = order * differences, evaluated via de Casteljau at order-1
 fn evalTetVec3GradAt(offset_: u32, n_total: u32, local_id: u32, ndof: u32, lam: vec3f) -> mat4x3f {
-    let order = bitcast<i32>(mesh.data[offset_]);
+    let order = bitcast<i32>(mesh_geo.data[offset_]);
     let coeff_start = offset_ + 2u + n_total + local_id * ndof * 3u;
     return evalTetVec3GradAtDirect(coeff_start, order, lam);
 }

@@ -196,7 +196,7 @@ class VectorRenderer(ShapeRenderer):
             # Only include storage buffers that are actually used by the shader.
             # WebGPU maxStorageBuffersPerShaderStage default is 8; we must stay under it.
             # mesh data (storage, ro) - used by loadTriangle, mesh.num_trigs
-            BufferBinding(MeshBinding.MESH_DATA, mesh_data.gpu_data),
+            *mesh_data.mesh_bindings(),
             # uniforms from eval/common and mesh/utils (these don't count toward storage limit)
             *self._complex_settings.get_bindings(),
             UniformBinding(MeshBinding.DEFORMATION_SCALE, mesh_data.gpu_elements['deformation_scale']),
@@ -261,7 +261,7 @@ class VectorRenderer(ShapeRenderer):
         n_work_groups = min(self.n_search_els // 256 + 1, 1024)
         count_shader = self.compute_shader_file.replace('.wgsl', '_count.wgsl')
         count_bindings = [
-            BufferBinding(110, self.function_data.mesh_data.gpu_data),
+            *self.function_data.mesh_data.mesh_bindings(),
             BufferBinding(21, self.u_nvectors, read_only=False),
             UniformBinding(31, self.u_grid_spacing),
         ]
@@ -726,7 +726,7 @@ class ClippingVectors(VectorRenderer):
                      if mesh_data.deformation_data and mesh_data.deformation_data.gpu_3d
                      else dummy)
         count_bindings = [
-            BufferBinding(MeshBinding.MESH_DATA, mesh_data.gpu_data),
+            *mesh_data.mesh_bindings(),
             *([BufferBinding(MeshBinding.DEFORMATION_3D_VALUES, deform_3d)] if mesh_data.deformation_data else []),
             BufferBinding(21, self.u_nvectors, read_only=False),
             *self.__clipping.get_bindings(),
