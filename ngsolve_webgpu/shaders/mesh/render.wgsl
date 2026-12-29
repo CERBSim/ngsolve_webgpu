@@ -135,7 +135,7 @@ fn vertexWireframe2d(@builtin(vertex_index) vertexId: u32, @builtin(instance_ind
       {
         var pi = (vertexId+2) % 3u;
 
-        if(tri.npElement == 4u && vertexId == 3u) {
+        if(tri.npElement == 4u && vertexId >= 3u) {
           pi = 1u;
         }
 
