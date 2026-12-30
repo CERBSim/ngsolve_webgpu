@@ -1,3 +1,5 @@
+import math
+
 import numpy as np
 from webgpu.renderer import MultipleRenderer, Renderer
 
@@ -240,3 +242,129 @@ class MultidimAnimation(Renderer):
                 "settings": "time",
             },
         )]
+
+
+class FrameBlend(Renderer):
+    """Function data between two frames, blended on the GPU into the buffers the
+    renderers of ``datas`` (FunctionData) read. Draws nothing.
+
+    ``load(slot, frames, versions)`` uploads a frame into slot 0 or 1: per data a
+    dict ``{"data_2d": array, "data_3d": array}`` in the layout of the data,
+    evaluated while the data had ``data_version`` ``versions[i]``.
+    ``set_weight(w)`` shows ``(1 - w) * slot0 + w * slot1``. The blend runs while
+    both slots fit the data as it is now, else the data shows as evaluated.
+    Place it after the renderers using the data."""
+
+    n_vertices = 0
+    n_instances = 0
+    compute_only = True
+    KEYS = (("data_2d", "gpu_2d"), ("data_3d", "gpu_3d"))
+    GROUP_SIZE = 256
+    MAX_GROUPS = 4096
+
+    def __init__(self, datas):
+        super().__init__(label="FrameBlend")
+        self.datas = list(datas)
+        self._slots = [None, None]  # (versions, {(i, key): (buffer, n floats)})
+        self._params = {}
+        self._weight = None
+        self._w = 0.0
+        self._exported = None  # buffers of the exported passes
+
+    def get_bounding_box(self):
+        return None
+
+    def update(self, options):
+        self._timestamp = options.timestamp
+
+    def render(self, options):
+        pass
+
+    def load(self, slot, frames, versions):
+        from webgpu.utils import buffer_from_array, mark_buffer_dirty
+
+        old = self._slots[slot][1] if self._slots[slot] is not None else {}
+        bufs = {}
+        for i, frame in enumerate(frames):
+            for key, _ in self.KEYS:
+                values = frame.get(key)
+                if values is None:
+                    continue
+                values = np.ascontiguousarray(values, dtype=np.float32)
+                prev = old.get((i, key))
+                buf = buffer_from_array(values, label=f"frame_blend_{slot}",
+                                        reuse=prev[0] if prev else None, use_cache=False)
+                mark_buffer_dirty(buf)
+                bufs[(i, key)] = (buf, values.size)
+        self._slots[slot] = (tuple(versions), bufs)
+        self._sync()
+
+    def set_weight(self, w):
+        from webgpu.utils import write_array_to_buffer
+
+        self._w = float(w)
+        if self._weight is not None:
+            write_array_to_buffer(self._weight, np.array([self._w, 0, 0, 0], np.float32))
+
+    @property
+    def ready(self):
+        """Both slots fit the data, the blend is shown."""
+        return self._targets() is not None
+
+    def _targets(self):
+        """[(i, key, live buffer, n floats)], None if a slot does not fit the data."""
+        if None in self._slots:
+            return None
+        out = []
+        for i, data in enumerate(self.datas):
+            for key, gpu in self.KEYS:
+                values, live = getattr(data, key), getattr(data, gpu)
+                if values is None or live is None:
+                    continue
+                for versions, bufs in self._slots:
+                    if versions[i] != data.data_version or bufs.get((i, key), (0, -1))[1] != values.size:
+                        return None
+                out.append((i, key, live, values.size))
+        return out or None
+
+    def _buffers(self, targets):
+        if targets is None:
+            return None
+        return tuple((id(live), *(id(bufs[(i, key)][0]) for _, bufs in self._slots))
+                     for i, key, live, _ in targets)
+
+    def _sync(self):
+        """A changed set of passes or buffers needs a new capture of the scene."""
+        if self._buffers(self._targets()) != self._exported:
+            self.set_needs_update()
+
+    def get_export_compute_passes(self, options, buffer_registry):
+        from webgpu.export.format import ExportComputePass
+        from webgpu.utils import BufferBinding, UniformBinding, read_shader_file, uniform_from_array
+
+        targets = self._targets()
+        self._exported = self._buffers(targets)
+        if targets is None:
+            return []
+        if self._weight is None:
+            self._weight = uniform_from_array(np.array([self._w, 0, 0, 0], np.float32),
+                                              label="frame_blend_weight")
+        shader = read_shader_file("ngsolve/frame_blend.wgsl")
+        passes = []
+        for i, key, live, n in targets:
+            groups = max(1, min(self.MAX_GROUPS, math.ceil(n / self.GROUP_SIZE)))
+            params = np.array([n, groups * self.GROUP_SIZE, 0, 0], np.uint32)
+            self._params[(i, key)] = uniform_from_array(params, label="frame_blend_params",
+                                                        reuse=self._params.get((i, key)))
+            ids = buffer_registry.register_bindings([
+                BufferBinding(0, self._slots[0][1][(i, key)][0]),
+                BufferBinding(1, self._slots[1][1][(i, key)][0]),
+                BufferBinding(2, live, read_only=False),
+                UniformBinding(3, self._weight),
+                UniformBinding(4, self._params[(i, key)]),
+            ])
+            passes.append(ExportComputePass(
+                id=f"frame_blend_{self._id}_{i}_{key}", shader=shader, bindings=ids,
+                workgroups=[groups, 1, 1], triggers=[ids[3], ids[0], ids[1]],
+                reset_buffers=[], writes=[ids[2]]))
+        return passes

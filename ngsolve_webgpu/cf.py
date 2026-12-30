@@ -268,6 +268,7 @@ class FunctionData:
     order_3d: int
     _timestamp: float = -1
     _gpu_dirty: bool = True
+    data_version: int = 0  # counts evaluations, see FrameBlend
     minval: list[float] = [0, 0]
     maxval: list[float] = [1, 1]
 
@@ -426,6 +427,7 @@ class FunctionData:
         self._timestamp = options.timestamp
         self.mesh_data.update(options)
         self._create_data()
+        self.data_version += 1
         self._gpu_dirty = True
 
     @property
