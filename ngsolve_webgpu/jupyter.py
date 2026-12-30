@@ -257,7 +257,7 @@ def _build(obj, mesh, order, deformation, contact, kwargs, stacklevel=3):
         mesh = obj
     if isinstance(obj, ngocc.TopoDS_Shape):
         obj = ngocc.OCCGeometry(obj)
-    if isinstance(obj, ngocc.OCCGeometry):
+    if isinstance(obj, ngmeshing.NetgenGeometry) and (obj.faces or obj.edges):
         render_objects.append(GeometryRenderer(obj, clipping=clipping))
 
     if isinstance(obj, ngs.GridFunction):

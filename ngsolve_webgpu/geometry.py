@@ -1,5 +1,6 @@
 import numpy as np
 import webgpu
+from netgen.meshing import NetgenGeometry
 from webgpu.clipping import Clipping
 from webgpu.renderer import MultipleRenderer, Renderer, RenderOptions
 from webgpu.utils import (
@@ -10,6 +11,12 @@ from webgpu.utils import (
     uniform_from_array,
 )
 from webgpu.webgpu_api import *
+
+
+def netgen_entities(geo, kind):
+    """The "vertices", "edges", "faces" or "solids" of netgen's common geometry interface
+    (the attributes of an OCCGeometry are the OCC shapes)."""
+    return getattr(NetgenGeometry, kind).fget(geo)
 
 
 class Binding:
@@ -171,22 +178,8 @@ class GeometryFaceRenderer(BaseGeometryRenderer):
         self.shader_defines["HAS_SELECTION"] = "1"
 
     def _build_solid_ids(self):
-        faces = list(self.geo.faces)
-        n_faces = len(faces)
-        solid_ids = np.full(max(n_faces, 1), 0xFFFFFFFF, dtype=np.uint32)
-        try:
-            solids = list(self.geo.shape.solids)
-            if not solids:
-                return solid_ids
-            face_index = {hash(f): i for i, f in enumerate(faces)}
-            for solid_idx, solid in enumerate(solids):
-                for f in solid.faces:
-                    fi = face_index.get(hash(f))
-                    if fi is not None and solid_ids[fi] == 0xFFFFFFFF:
-                        solid_ids[fi] = solid_idx
-        except Exception:
-            pass
-        return solid_ids
+        solids = [f.domin if f.domin >= 0 else f.domout for f in netgen_entities(self.geo, "faces")]
+        return np.array(solids or [-1], dtype=np.int32).astype(np.uint32)
 
     def get_bindings(self):
         bindings = [
@@ -292,17 +285,12 @@ class GeometryVertexRenderer(BaseGeometryRenderer):
     def update(self, options):
         if self._buffers:
             return
-        verts = set(self.geo.shape.vertices)
-        if len(verts) == 0:
-            self.colors = np.zeros(0, dtype=np.float32)
+        vert_values = self.vis_data["vertex_points"]
+        self.colors = self.vis_data["vertex_colors"]
+        if len(vert_values) == 0:
             self.active = False
             return
-        self.colors = np.array(
-            [v.col if v.col is not None else [0.3, 0.3, 0.3, 1.0] for v in verts],
-            dtype=np.float32,
-        ).flatten()
-        self.n_instances = len(verts)
-        vert_values = np.array([[pi for pi in v.p] for v in verts], dtype=np.float32).flatten()
+        self.n_instances = len(vert_values) // 3
         self._buffers = {}
         self._buffers["vertices"] = buffer_from_array(vert_values)
         self._buffers["colors"] = buffer_from_array(self.colors)
@@ -337,18 +325,23 @@ class GeometryRenderer(MultipleRenderer):
         self._vis_data = None
         super().__init__([self.vertices, self.edges, self.faces])
 
-    def update(self, options: RenderOptions):
+    @property
+    def vis_data(self):
         if self._vis_data is None:
             self._vis_data = self.geo._visualizationData()
+        return self._vis_data
+
+    def update(self, options: RenderOptions):
         self.clipping.update(options)
         for ro in self.render_objects:
-            ro.vis_data = self._vis_data
+            ro.vis_data = self.vis_data
             ro.update(options)
 
         self.canvas = options.canvas
 
     def get_bounding_box(self):
-        pmin, pmax = self.geo.shape.bounding_box
-        pmin = [pi + 1e-7 for pi in pmin] # correct for added eps in occ
-        pmax = [pi - 1e-7 for pi in pmax]
-        return ([pmin[0], pmin[1], pmin[2]], [pmax[0], pmax[1], pmax[2]])
+        points = np.concatenate([self.vis_data[key] for key in ("vertices", "edges", "vertex_points")])
+        if len(points) == 0:
+            return (self.vis_data["min"].tolist(), self.vis_data["max"].tolist())
+        points = points.reshape(-1, 3)
+        return (points.min(axis=0).tolist(), points.max(axis=0).tolist())
